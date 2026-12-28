@@ -1,8 +1,8 @@
 # Code Visualizers
 
-**Watch Claude Code work.** Every file it reads, every edit, every test run and every subagent it spawns becomes something you can see: a robot pulling drives in a neon server hall, a detective working a case in 1931, a cook in a pixel-art kitchen.
+**Watch Claude Code work.** Every file it reads, every edit, every test run and every subagent it spawns becomes something you can see: a robot at work in a rooftop office, a detective working a case in 1931, a cook in a pixel-art kitchen.
 
-![Claude Ironworks: a neon server hall where each folder in your project is a rack of drives](docs/screenshots/ironworks-orbit.jpg)
+![Claude Ironworks: a rooftop office at dusk where each folder in your project is a filing cabinet in the archive](docs/screenshots/ironworks-orbit.jpg)
 
 A small Node server tails your Claude Code session transcripts as they are written and streams each event to a scene in your browser (three.js for Ironworks and Grimm, a pixel-art canvas for the Kitchen). It has no dependencies and makes no model calls. It runs next to your terminal and shows what the agent is doing, so you don't have to scroll the log.
 
@@ -10,11 +10,11 @@ A small Node server tails your Claude Code session transcripts as they are writt
 
 The same live session can be shown three ways. Pick the one you like to leave open on a second monitor.
 
-### Claude Ironworks: cyberpunk server hall
+### Claude Ironworks: a robot office above the city
 
-Your repo becomes the building: each folder is a rack and each file a drive. Reads scan a drive, edits pull it out for repair, shell commands go to the terminal, web searches go up the radio tower, and subagents arrive as crew bots with their own jobs. The follow camera stays on Claude between tasks, including the walk to the couch when it's waiting for you.
+Your repo becomes the building: each folder is a filing cabinet in the archive and each file a drawer. Reads open the drawer and scan it, edits are worked on by hand, shell commands go to the terminal desk, searches to the research desk, web requests to the video phone, and subagents arrive by lift as colleagues with their own jobs. The follow camera stays on Claude between tasks, including the walk to the couch when it's waiting for you.
 
-![Follow camera: Claude's robot in the Ironworks break area, the request board on the wall](docs/screenshots/ironworks-follow.jpg)
+![Follow camera: Claude's robot working at the front desk, with the team desks and the archive behind it](docs/screenshots/ironworks-follow.jpg)
 
 ### Claude Grimm: a 1931 detective agency
 
@@ -37,6 +37,7 @@ The cosy version, drawn as a side-on pixel-art cutaway. Your prompt prints as an
 - **Cameras** (Ironworks and Grimm): `1` orbit, `2` follow, `3` CCTV, `4` free.
 - **The Casebook** (`/casebook`): your recent sessions across all projects, with time, cost, tools, edits and failures per prompt.
 - **Session picker and replay:** follow any session, not only the newest, or replay one from the start.
+- **Tools tab** (right edge): pick a session, turn on desktop alerts or a chime, set a budget per session, see how long your 5-hour limit will last, and hide every panel with `H`.
 
 ## Run it
 
@@ -97,10 +98,10 @@ Transcripts don't record when Claude Code stops to ask for permission. To show t
 ~/.claude/projects/*.jsonl  ──tail──▶  server.js  ──SSE /events──▶  public/*.html (three.js r160 / 2D canvas)
 ```
 
-`server.js` parses each new transcript line into small events (`prompt`, `tool`, `result`, `say`, `think`, `cost` and so on) and pushes them over server-sent events. Each page maps those events onto its own world. Every page is a single self-contained HTML file, so you can open one and read it from top to bottom.
+`server.js` parses each new transcript line into small events (`prompt`, `tool`, `result`, `say`, `think`, `cost` and so on) and pushes them over server-sent events. Each page maps those events onto its own world. Grimm and the Kitchen are each a single HTML file. Ironworks also loads `crew.js` (robot poses), `nav.js` (walking routes), `office.js` (furniture), `city.js` (the city) and `render.js` (lighting) from `public`; `tools/ironworks` has the scripts that make its models.
 
 ## Credits
 
-Character models and animations in `public/models` are by [Quaternius](https://quaternius.com) (CC0). 3D rendering by [three.js](https://threejs.org).
+The Ironworks robots and office are modelled with [Sculta](https://www.npmjs.com/package/sculta-3d), and their idle, walk and run come from [Mixamo](https://www.mixamo.com) clips. The other character models and animations in `public/models` are by [Quaternius](https://quaternius.com) (CC0). 3D rendering by [three.js](https://threejs.org).
 
 This is an unofficial fan project and is not affiliated with Anthropic.

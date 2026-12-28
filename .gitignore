@@ -17,3 +17,7 @@ desktop.ini
 
 # Local working notes
 NEXT.md
+
+# Built Ironworks model parts (tools/ironworks)
+tools/ironworks/out/
+__pycache__/

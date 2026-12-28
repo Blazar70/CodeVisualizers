@@ -379,6 +379,7 @@ const server = http.createServer((req, res) => {
   }
   if (req.url.startsWith('/api/')) return api(req, res);
   if (req.url === '/extras.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }); return fs.createReadStream(path.join(__dirname, 'public', 'extras.js')).pipe(res); }
+  if (/^\/(crew|office|render|city|nav)\.js$/.test(req.url)) { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' }); return fs.createReadStream(path.join(__dirname, 'public', req.url)).pipe(res); } // Ironworks' robots and furniture
   if (req.url === '/casebook') { if (!LOCAL_HOST.test(req.headers.host || '')) { res.writeHead(403); return res.end(); } res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return fs.createReadStream(path.join(__dirname, 'public', 'casebook.html')).pipe(res); }
   if (req.url.startsWith('/models/')) { // only plain file names from public/models, never a path
     const name = req.url.slice(8).split('?')[0], type = { gltf: 'model/gltf+json', bin: 'application/octet-stream', glb: 'model/gltf-binary', png: 'image/png' }[name.split('.').pop()];
