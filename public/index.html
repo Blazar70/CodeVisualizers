@@ -539,6 +539,7 @@ const flatUI = new Map(), flatScreen = c => { if (!flatUI.has(c)) { const m = ne
 
   // the lounge: a sofa long enough for Claude, two armchairs, a marble table on a round rug
   const cx = -11, cz = 21.7; put('lounge', 'sofa', cx, 0, cz); put('lounge', 'pillow', cx + 1.42, .69, cz - .02, .12, [.9, .9, .9]);
+  put('lounge', 'headpillows', cx - 1.145, .471, cz - .19); // shaped to Claude's head as it lies there
   COUCH = { kind: 'lie', stand: V(cx, 0, cz - 1.5), enter: [], front: Object.assign(V(cx, 0, cz - .90), { back: true, yaw: PI }), sit: V(cx, 0, cz - .46), lay: V(cx - .10, 0, cz - .20), yaw: PI, lieYaw: PI / 2, seat: .48 };
   const rug = (r, x, z, col, y) => { const g = OF.boxUV(OF.solid.cyl(r, r, .014, 72), 1), uv = g.attributes.uv, p = g.attributes.position; for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / 1.4, p.getZ(i) / 1.4); const m = mesh(g, matt(FLOOR.rug, { color: col }), false); m.position.set(x, y, z); scene.add(m); };
   rug(1.85, cx, 19.35, 0xa8583c, .008); rug(1.62, cx, 19.35, 0xb3a48c, .0115);

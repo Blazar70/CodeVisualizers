@@ -248,6 +248,22 @@ def terrace():
     K.on("plantroom"); K.box(5.0, 2.5, 2.6, (0, 1.25, 0), "shell2", .03); [K.box(4.6, .05, .06, (0, .5 + i * .16, -1.31), "frame", .006, (28, 0, 0), seg=1) for i in range(11)]; K.box(5.12, .10, 2.72, (0, 2.54, 0), "frame", .015); [K.box(.06, 2.4, .08, (x, 1.25, -1.32), "frame", .008) for x in (-2.35, 0, 2.35)]
     return K
 
+@file
+def pillows():                                                                              # the two under Claude's head on the lounge sofa; origin on the cushion below the head, axes as in the room
+    K = Kit(); K.on("headpillows"); g = lambda n: [math.sin(PI / 2 * (-1 + 2 * i / n)) for i in range(n + 1)]
+    head = lambda x, z: .347 + 1.4 * (x - .045) ** 2 + 1.2 * z * z + 10 * z ** 4              # underside of the sleeping head
+    def pillow(a, b, lo, mid, hi, turn, mat, trim, dent=None):                                # a, b = half sizes; seam at mid, plump down to lo and up to hi
+        c, s = math.cos(turn), math.sin(turn)
+        def at(u, v, k):
+            x, z = a * u * (1 - .07 * (1 - v * v)), b * v * (1 - .06 * (1 - u * u)); x, z = c * x + s * z, c * z - s * x
+            f = max(0, (1 - abs(u) ** 2.4) * (1 - abs(v) ** 2.8)) ** .5; f = 1 - (1 - f) ** 2.3; y = mid + (hi - mid) * f if k > 0 else mid - (mid - lo) * f
+            if dent and k > 0: d = y - dent(x, z); w = .012; y -= 0 if d < -w else d if d > w else (d + w) ** 2 / (4 * w)   # soft edge round the hollow
+            return x, y, z
+        for k in (1, -1): K.raw([[at(u, v * k, k) for v in g(26)] for u in g(20)], .003, mat, sm=70)
+        e = [-1 + i / 7 for i in range(15)]; K.tube([at(*q, 0) for q in [(u, -1) for u in e[:-1]] + [(1, v) for v in e[:-1]] + [(-u, 1) for u in e[:-1]] + [(-1, -v) for v in e[:-1]]], .0055, trim, 7, True)
+    pillow(.205, .300, .000, .066, .175, .05, "linen", "cloth"); pillow(.195, .285, .169, .246, .392, -.05, "cloth", "linen", head)
+    return K
+
 if __name__ == "__main__":
     bad = 0
     for n in sys.argv[1:] or FILES: bad += bool(FILES[n]().write("h_" + n, render=True))

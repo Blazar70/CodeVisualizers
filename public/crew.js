@@ -371,7 +371,7 @@ function seated(r, s) { // restK 0..1: sit down from standing; lying adds the se
     return;
   }
   // lying: the trunk goes back, the legs come up onto the cushions
-  const back = 1.36 * ease(v / .77); r.set('pelvis', quat(-back)); r.P.y = mix(py, seat + .155 * k - d.hipY, v); r.P.z = -.05 * k * v; r.add('waist', .10 * v); r.add('chest', .06 * v); r.add('neck', .20 * v);
+  const back = 1.36 * ease(v / .77); r.set('pelvis', quat(-back)); r.P.y = mix(py, seat + .155 * k - d.hipY, v); r.P.z = -.05 * k * v; const cv = ease(v / .5), tuck = .42 * Math.sin(PI * v); r.add('waist', .10 * v); r.add('chest', .06 * cv); r.add('neck', .20 * cv + tuck); // chin tucked on the way down and up, so the head meets the pillow from above
   const hop = Math.sin(PI * v) * .10 * k, vy = ease((v - .07) / .55), top = seat, w = r.d.hipX; const fy = mix(0, top, vy) + hop; { const zl = mix(fz, d.thigh + d.shin - .045 * k, v), zr = mix(fz, d.thigh * .92, v); legTo(r, 'L', V(-w * .95, mix(d.ankle, top + .19 * k, vy) + hop, zl), v * 1.15, V(-.12, 1, .4)); legTo(r, 'R', V(w * .95, fy + d.ankle, zr), 0, V(.10, 1, .35)); }
   if (u <= .3) { s.readyY = undefined; readyArms(r, s, 1); }
   if (u > .3 && v < .02) for (const h of ['L', 'R']) onThigh(r, h); else if (v >= .02 && v <= .93) for (const h of ['L', 'R']) { // hands off the legs and up in front of the chest while the legs swing onto the cushions

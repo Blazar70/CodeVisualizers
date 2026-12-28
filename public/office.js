@@ -26,7 +26,7 @@ const TEX = {
 // name: [colour, metalness, roughness, texture, tiles per metre, extra]
 const DEF = {
   shell: [0xd9d2c5, .02, .55, 'coat', 1.4], shell2: [0x565c66, .15, .62, 'coat', 1.4], frame: [0x23262c, .55, .62, 'coat', 1.6], metal: [0xa7adb5, .95, .42, 'brushed', 1.5], rubber: [0x17181b, 0, .92, 'coat', 3], dark: [0x15171b, .2, .8, 'coat', 2],
-  accent: [0xb9542f, .05, .5, 'coat', 1.6], wood: [0xa9743f, 0, .62, 'wood', .55], woodd: [0x5d3a24, 0, .52, 'wood', .55], leather: [0x5a2f1b, 0, .62, 'leather', 2.4], fabric: [0x4d5a68, 0, 1, 'weave', 3.2], cloth: [0xb0623f, 0, 1, 'weave', 3.2], stone: [0xe3ddd2, 0, .42, 'stone', .7], white: [0xe4e1da, 0, .5, 'coat', 1.6],
+  linen: [0xe9dfca, 0, 1, 'weave', 3.2], accent: [0xb9542f, .05, .5, 'coat', 1.6], wood: [0xa9743f, 0, .62, 'wood', .55], woodd: [0x5d3a24, 0, .52, 'wood', .55], leather: [0x5a2f1b, 0, .62, 'leather', 2.4], fabric: [0x4d5a68, 0, 1, 'weave', 3.2], cloth: [0xb0623f, 0, 1, 'weave', 3.2], stone: [0xe3ddd2, 0, .42, 'stone', .7], white: [0xe4e1da, 0, .5, 'coat', 1.6],
   leaf: [0x2c5e2f, 0, .62, 'leaf', 2], leaf2: [0x6b8f38, 0, .62, 'leaf', 2], soil: [0x20150e, 0, 1, 'leaf', 6], brass: [0xc79a52, .95, .32, 'coat', 1.5], copper: [0xc4744a, .95, .34, 'coat', 1.5], card: [0xb08a5c, 0, .95, 'coat', 2], paint: [0xa8392b, .1, .5, 'coat', 1.5], yellow: [0xe0a51f, .05, .55, 'coat', 1.6], red: [0xb8231f, .05, .4, 'coat', 1.6], paper: [0xe9e4d6, 0, .95, null, 1], water: [0x55788f, 0, .42, 'coat', 2], land: [0xb7a36c, 0, .85, 'coat', 3], key: [0x33373f, 0, .7, null, 1], hull: [0x3b424d, .6, .45, 'coat', .3],
 };
 export const PBR = {};

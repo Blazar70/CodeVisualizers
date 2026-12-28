@@ -18,7 +18,7 @@ node simplify.mjs out/full-robots.glb ../../public/models/iw-robots.glb robots
 
 python -X utf8 office.py
 python -X utf8 hq.py
-python -X utf8 pack.py props out/full-office.glb o_desks o_gear o_seats o_tables o_kitchen o_plants o_racks o_stations o_lab o_building o_outside o_shapes h_archive h_lobby h_work h_terrace h_signs h_details
+python -X utf8 pack.py props out/full-office.glb o_desks o_gear o_seats o_tables o_kitchen o_plants o_racks o_stations o_lab o_building o_outside o_shapes h_archive h_lobby h_work h_terrace h_signs h_details h_pillows
 node simplify.mjs out/full-office.glb ../../public/models/iw-office.glb props "$(cat unused.txt)"
 
 python -X utf8 city.py vehicles green street roof water bridge far blocks ground
