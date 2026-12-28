@@ -9,25 +9,39 @@ These scripts make the four model files that Ironworks loads from `public/models
 - `public/city.js`: everything outside the building
 - `public/render.js`: lighting and effects
 
-Needs Python 3 with `numpy`, `scipy` and `matplotlib` (for its free DejaVu letters), and Node for `npx` (it fetches Sculta). `simplify.mjs` also needs `npm install meshoptimizer` in this folder. Run from this folder; on Windows keep the `-X utf8`.
+## Making the models
 
 ```
-python -X utf8 robots.py
-python -X utf8 pack.py robots out/full-robots.glb
-node simplify.mjs out/full-robots.glb ../../public/models/iw-robots.glb robots
-
-python -X utf8 office.py
-python -X utf8 hq.py
-python -X utf8 pack.py props out/full-office.glb o_desks o_gear o_seats o_tables o_kitchen o_plants o_racks o_stations o_lab o_building o_outside o_shapes h_archive h_lobby h_work h_terrace h_signs h_details h_pillows
-node simplify.mjs out/full-office.glb ../../public/models/iw-office.glb props "$(cat unused.txt)"
-
-python -X utf8 city.py vehicles green street roof water bridge far blocks ground
-python -X utf8 pack.py props out/full-city.glb v_vehicles v_green v_street v_roof v_water v_bridge v_far v_blocks v_ground
-node simplify.mjs out/full-city.glb ../../public/models/iw-city.glb city
-
-python -X utf8 motion.py Xbot.glb Soldier.glb ../../public/models/iw-motion.glb
+python build.py            the robots, the office and the city
+python build.py office     only one of them (robots, office, city)
+python build.py --check    and check the robots afterwards
 ```
 
-`simplify.mjs` makes the meshes lighter while keeping their shape, and leaves out the models listed in `unused.txt`.
+It makes again only the parts whose shape has changed, and leaves `public/models` alone if a part fails. The first run makes everything and takes much longer.
 
-`Xbot.glb` and `Soldier.glb` are the Mixamo sample characters from the three.js repository (`examples/models/gltf`). Their idle, walk, run and head movements are retargeted onto the robots. All reaching, typing and gripping is calculated in `crew.js`.
+Needs Python 3 with `numpy`, `scipy` and `matplotlib` (for its free DejaVu letters), and Node with `npx` and `npm` (they fetch Sculta and meshoptimizer).
+
+`robots.py`, `office.py`, `hq.py` and `city.py` hold the shapes, written with the helpers in `sk.py`. `pack.py` joins the parts into one file. `simplify.mjs` makes the meshes lighter while keeping their shape, and leaves out the models listed in `unused.txt`.
+
+The movements are made separately, with `python build.py motion`. It needs `Xbot.glb` and `Soldier.glb` in `out/source`. These are the Mixamo sample characters from the three.js repository (`examples/models/gltf`). Their idle, walk, run and head movements are retargeted onto the robots. All reaching, typing and gripping is calculated in `crew.js`.
+
+## Checking the robots
+
+```
+node check.mjs                    every scene
+node check.mjs nap busy1          only these
+node check.mjs strip nap 3 9      pictures of a movement, from two sides, to out/strip.jpg
+node check.mjs --help             everything else
+```
+
+It plays made-up sessions in the real page, 30 steps a second, and looks at every robot after every step for:
+
+- parts that sink into furniture, each other, or the same robot's own body
+- hands that stop short of what they reach for, or would have to bend too far
+- a head, arm, hip or foot that rests on nothing while the robot sits or lies
+- elbows held up above the shoulder, shoes in the floor or off it
+- joints that snap from one pose to another, and robots that get stuck or jump
+
+Only new problems count as a failure. The ones already known are in `check/known.json`; `--known` lists them. The list is empty now; keep it that way.
+
+Needs Google Chrome and Playwright (`npm i -g playwright`).
