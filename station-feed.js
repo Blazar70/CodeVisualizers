@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { randomBytes, createHmac } = require('node:crypto');
+const run = require('node:util').promisify(require('node:child_process').execFile);
+const { localPath, uuid } = require('./launcher');
 const ChatContext = require('./chat-context');
 
 const QUIET = 15 * 60_000, MAX = 24, HISTORY = 1500, WINDOW = 2 * 1024 * 1024;
@@ -21,6 +23,44 @@ const within = (dir, file) => {
 };
 const project = cwd => path.basename(cwd.replace(/\\/g, '/'));
 const frame = ev => 'data: ' + JSON.stringify(ev) + '\n\n';
+
+function directory(cwd) {
+  if (!localPath(cwd)) return;
+  try {
+    const real = fs.realpathSync.native(cwd);
+    if (localPath(real) && fs.statSync(real).isDirectory()) return real;
+  } catch {}
+}
+
+async function gitStatus(cwd, signal) {
+  // A parent Git process can redirect repository discovery or just the config query.
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];
+  Object.assign(env, { GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' });
+  const args = ['--no-optional-locks', '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+    '-c', 'status.submoduleSummary=false', '-c', 'diff.external=', '-C', cwd];
+  const git = async (...command) => (await run('git', [...args, ...command], {
+    env, signal, windowsHide: true, timeout: 5000, maxBuffer: 2 * 1024 * 1024
+  })).stdout;
+  // Status can clean tracked files through arbitrary named drivers. Include inherited
+  // settings, inspect names only and never pass an ambiguous key back to Git.
+  const keys = await git('config', '--includes', '--null', '--name-only', '--list');
+  for (const key of new Set(keys.split('\0'))) {
+    if (!/^(?:filter\..*\.(?:clean|process|smudge|required)|diff\..*\.(?:command|textconv))$/is.test(key)) continue;
+    if (!/^[\w.-]+$/.test(key)) throw Error('Unsupported Git driver');
+    args.push('-c', key + (key.endsWith('.required') ? '=false' : '='));
+  }
+  const output = await git('status', '--porcelain=v2', '--branch', '--ignore-submodules=all', '--untracked-files=all', '--ahead-behind');
+  let branch = 'detached', files = 0, ahead = null;
+  for (const line of output.split(/\r?\n/)) {
+    if (line.startsWith('# branch.head ')) {
+      const name = line.slice(14);
+      if (name && name !== '(detached)') branch = safe(name).slice(0, 80);
+    } else if (line.startsWith('# branch.ab ')) ahead = parseInt(line.slice(12), 10);
+    else if (/^[12u?] /.test(line)) files++;
+  }
+  return { branch, files, ahead };
+}
 
 function files(dir) {
   try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
@@ -159,6 +199,8 @@ function commandsOf(name, args, input) {
 module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) {
   const salt = randomBytes(32);
   const sessions = new Map(), cursors = new Map(), clients = new Set(), limits = new Map();
+  const projects = new Map();
+  let checking;
   const files = new Map(); // opaque id -> followed editors and their paths. Stays in this process.
   const claudeRoot = path.join(os.homedir(), '.claude', 'projects');
   const codexRoot = path.join(os.homedir(), '.codex', 'sessions');
@@ -213,20 +255,47 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     if (drop) for (const e of rewind.splice(0, drop)) fold(e);
   }
 
+  function broadcast(e) {
+    if (!clients.size) return;
+    const data = frame(e);
+    for (const res of clients) res.write(data);
+  }
   function publish(e) {
     if (started != null) {
       const at = Date.now();
       rewind.push({ ...e, at });
       trim(at);
     }
-    if (clients.size) {
-      const data = frame(e);
-      for (const res of clients) res.write(data);
-    }
+    broadcast(e);
     if (!['gone', 'session', 'limits', 'cost', 'usage', 'context', 'ask'].includes(e.k)) {
       history.push(e);
       if (history.length > HISTORY) history.shift();
     }
+  }
+  // Git is a current snapshot only. Never append it to activity or rewind.
+  const gitEvents = () => [...projects.values()].map(p => p.event).filter(Boolean);
+  async function checkGit() {
+    if (!clients.size || checking) return;
+    checking = new AbortController();
+    const { signal } = checking;
+    try {
+      for (const [project, p] of projects) {
+        if (signal.aborted) break;
+        if (p.next > Date.now()) continue;
+        p.next = Date.now() + 15000;
+        const cwd = directory(p.cwd);
+        if (!cwd && !p.event) continue;
+        let status = { branch: null };
+        try { if (cwd) status = await gitStatus(cwd, signal); }
+        catch (e) { if (e.killed) continue; } // too slow this time: keep the last answer. Otherwise no Git, or no longer a repository
+        if (signal.aborted || projects.get(project) !== p) continue;
+        const prev = p.event;
+        if (prev && prev.branch === status.branch && prev.files === status.files && prev.ahead === status.ahead) continue;
+        p.event = { k: 'git', project, ...status };
+        if (status.branch !== null) p.event.t = Date.now();
+        broadcast(p.event);
+      }
+    } finally { checking = null; }
   }
   function setLimits(who, five, week, t) {
     const prev = limits.get(who);
@@ -239,7 +308,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
   // Pin state independently of the activity log. A long-running operation can
   // predate the entire log, and must appear exactly once in the initial batch.
   function batch() {
-    const heads = [], live = [...limits.values()];
+    const heads = [], live = [...limits.values(), ...gitEvents()];
     for (const s of sessions.values()) {
       heads.push(s.info);
       live.push(...s.agents.values(), ...s.jobs.values(), ...s.tools.values());
@@ -375,7 +444,8 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
         const key = path === path.win32 ? normalized.toLowerCase() : normalized;
         projectId = createHmac('sha256', salt).update('project\0').update(key).digest('hex');
       }
-      const next = { project: mask(project(s.cwd)), projectId, title: short(title, 140) || prev.title, model: short(model, 80) || prev.model };
+      const chat = localPath(s.cwd) ? uuid(s.id) && !s.exec ? 'chat' : 'project' : undefined;
+      const next = { project: mask(project(s.cwd)), projectId, chat, title: short(title, 140) || prev.title, model: short(model, 80) || prev.model };
       if (Object.keys(next).some(k => next[k] !== prev[k])) s.info = send('session', { tool: prev.tool, partial: prev.partial, ...next });
     }
     function agent(id, label, model) {
@@ -694,9 +764,24 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       history = history.filter(e => e.s !== id);
       publish({ k: 'gone', s: id, t: Date.now() });
     }
+    const followed = new Set();
+    for (const { cwd, info } of sessions.values()) {
+      if (!info.chat) continue;
+      followed.add(info.projectId);
+      if (!projects.has(info.projectId)) projects.set(info.projectId, { cwd, next: 0 });
+    }
+    for (const id of projects.keys()) if (!followed.has(id)) projects.delete(id);
+    return checkGit();
   }
 
   return {
+    chat(id) {
+      if (!str(id)) return;
+      const s = sessions.get(id);
+      if (!s?.info.chat) return;
+      const cwd = directory(s.cwd);
+      if (cwd) return { tool: s.info.tool, id: s.id, cwd, chat: s.info.chat };
+    },
     // Resolve links at the moment of opening: a file may have been replaced since the edit.
     file(id) {
       for (const [s, known] of files.get(str(id)) || []) {
@@ -712,7 +797,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       trim(end);
       const start = Math.max(started ?? end, end - 3600000);
       const states = [...base.values()];
-      const pinned = [...baseLimits.values(), ...states.flatMap(s => [s.session, s.usage, s.cost, s.context]),
+      const pinned = [...baseLimits.values(), ...gitEvents(), ...states.flatMap(s => [s.session, s.usage, s.cost, s.context]),
         ...baseOpen.values(), ...states.map(s => s.attention)];
       const events = pinned.filter(Boolean).map(e => ({ ...e, at: start, r: 1 }));
       return { start, end, events: events.concat(rewind) };
@@ -730,11 +815,17 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       }
       res.write(frame({ k: 'batch', events }));
       clients.add(res);
+      checkGit();
       const keepAlive = setInterval(() => res.write(': ka\n\n'), 15000);
       res.on('close', () => {
         clearInterval(keepAlive);
         clients.delete(res);
-        if (!clients.size) { clearInterval(timer); timer = null; }
+        if (!clients.size) {
+          clearInterval(timer);
+          timer = null;
+          checking?.abort();
+          for (const p of projects.values()) p.next = 0;
+        }
       });
     },
     ask(id, message) {

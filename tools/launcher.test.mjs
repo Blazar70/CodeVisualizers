@@ -57,6 +57,27 @@ test('a file opens through an encoded VS Code address', async () => {
   assert.equal(opened.length, 1);
 });
 
+test('openChat opens the encoded folder first, then the matching extension after a pause', async () => {
+  const win = process.platform === 'win32', id = '12345678-90ab-cdef-1234-567890abcdef';
+  const cwd = win ? 'C:\\my work\\a&b#1' : '/my work/a&b#1';
+  const folder = 'vscode://file/' + (win ? 'C:/' : '') + 'my%20work/a%26b%231/';
+  const calls = [], open = url => calls.push(url), wait = ms => calls.push(ms);
+  for (const [tool, url] of [['claude', 'vscode://anthropic.claude-code/open?session='], ['codex', 'vscode://openai.chatgpt/local/']]) {
+    await launcher.openChat({ tool, id, cwd, chat: 'chat' }, open, wait);
+    assert.deepEqual(calls.splice(0), [folder, 2000, url + id]);
+  }
+  await launcher.openChat({ tool: 'codex', id: 'exec', cwd: cwd + path.sep, chat: 'project' }, open, wait);
+  assert.deepEqual(calls.splice(0), [folder]);
+  const good = { tool: 'claude', id, cwd, chat: 'chat' };
+  for (const bad of ['', id + '&x=y', id + '\n', id.replace('-', 'a'), 'a'.repeat(36), [id], null]) {
+    await assert.rejects(launcher.openChat({ ...good, id: bad }, open, wait));
+  }
+  for (const bad of [{ tool: 'other' }, { chat: 'other' }, { cwd: 'relative' }, { cwd: '//host/share' }, { cwd: '\\\\host\\share' }]) {
+    await assert.rejects(launcher.openChat({ ...good, ...bad }, open, wait));
+  }
+  assert.deepEqual(calls, []);
+});
+
 test('missing CLI, extension or URI handler warns once and opens browser', async () => {
   for (const check of [() => { throw Error('ENOENT'); }, () => false, () => true]) {
     const warnings = [], opened = [];
