@@ -206,7 +206,7 @@ function commandsOf(name, args, input) {
   return commands.length ? commands : [''];
 }
 
-module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) {
+module.exports = function stationFeed({ describe, clip, jobsDone, jobStopped, usdOf, rel }) {
   const salt = randomBytes(32);
   const sessions = new Map(), cursors = new Map(), clients = new Set(), limits = new Map();
   const projects = new Map();
@@ -563,6 +563,8 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
           const job = /^Command running in background with ID: ([\w-]+)|^Async agent launched[\s\S]*?agentId: ([\w-]+)/.exec(text);
           const start = result(b.tool_use_id, b.is_error, ag, !!job);
           const label = start?.label || 'background job';
+          const stopped = !b.is_error && jobStopped(text);
+          if (stopped) finishJob(stopped, 'stopped');
           if (job) {
             if (job[2]) agent(job[2], label);
             send('bg', { id: job[1] || job[2], agent: !!job[2], label: start?.cmd ? start.label : label, cmd: start?.cmd });

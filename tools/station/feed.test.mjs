@@ -22,7 +22,7 @@ const item = (type, data) => event('item_completed', { item: { type, ...data } }
 function localFeed(t) {
   let poll;
   t.mock.method(globalThis,'setInterval',(fn,ms)=>{ if (ms===400) poll=fn; });
-  const feed = stationFeed({clip:x=>x, jobsDone:()=>[], usdOf:(_,u)=>u.output_tokens,
+  const feed = stationFeed({clip:x=>x, jobsDone:()=>[], jobStopped:()=>{}, usdOf:(_,u)=>u.output_tokens,
     describe:(name,input)=>({cat:name==='Bash'?'shell':'edit',file:input.file_path && path.basename(input.file_path)}),
     rel:(file,cwd)=>path.relative(cwd,file)});
   const events = [];
@@ -362,6 +362,19 @@ test('a chat left empty by /clear appears only after its first message', async t
   let e;
   do e = await next(); while (e.s !== 'fresh' || e.k !== 'prompt');
   assert.equal(e.text, 'Hello');
+});
+
+test('a job stopped on purpose ends without a notice, and a refused stop leaves it running', async t => {
+  const { claude, start, connect } = await fixture(t);
+  const answer = (id, content, is_error) => line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error }] } });
+  const stop = id => JSON.stringify({ message: 'Successfully stopped task: ' + id + ' (node server.js)', task_id: id });
+  fs.writeFileSync(path.join(claude, 'jobs.jsonl'), ['one', 'two'].map(id => assistant([tool('s' + id, 'Bash', { command: 'node server.js' })]) +
+    answer('s' + id, 'Command running in background with ID: ' + id)).join('') +
+    assistant([tool('k1', 'TaskStop', { task_id: 'one' }), tool('k2', 'TaskStop', { task_id: 'two' })]) +
+    answer('k1', stop('one')) + answer('k2', stop('two'), true));
+  await start();
+  const { events } = await connect();
+  assert.deepEqual(events.filter(e => e.k === 'bgdone').map(e => [e.id, e.status]), [['one', 'stopped']]);
 });
 
 test('rewind starts on connect, caps observations and expires them after an hour', async t => {

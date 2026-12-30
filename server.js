@@ -105,6 +105,9 @@ function jobsDone(text) {
 }
 console.assert(jobsDone('<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>\n</task-notification>')[0].status === 'failed' && !jobsDone('<task-notification><task-id>b1</task-id><event>x</event></task-notification>').length && !jobsDone('hello').length, 'jobsDone');
 
+// Stopping a job on purpose (TaskStop) queues no notice, only this tool result.
+const jobStopped = text => /^\{"message":"Successfully stopped task: ([\w-]+)/.exec(text)?.[1];
+
 function parse(line, agentFromFile, liveChat) {
   if (line.length < 2 || line.slice(0, 40).includes('"type":"api-request')) return [];
   let o;
@@ -144,6 +147,7 @@ function parse(line, agentFromFile, liveChat) {
         for (const b of c) if (b.type === 'tool_result') {
           out.push({ k: 'result', id: b.tool_use_id, err: !!b.is_error });
           const txt = typeof b.content === 'string' ? b.content : b.content?.[0]?.text || '', job = /^Command running in background with ID: (\w+)|^Async agent launched[\s\S]*?agentId: (\w+)/.exec(txt);
+          if (!b.is_error && jobStopped(txt)) out.push({ k: 'bgdone', id: jobStopped(txt), status: 'stopped' });
           if (job && !ag) out.push({ k: 'bg', id: job[1] || job[2], agent: !!job[2], label: jobLabel.get(b.tool_use_id) || 'background job' });
         }
       }
@@ -349,7 +353,7 @@ function buildCases() {
   step();
 }
 const LOCAL_HOST = new RegExp(`^(localhost|127\\.0\\.0\\.1):${PORT}$`); // these routes show prompts from every project, so a page on another site can't reach them through a rebinding DNS name
-const station = require('./station-feed')({ describe, clip, jobsDone, usdOf, rel });
+const station = require('./station-feed')({ describe, clip, jobsDone, jobStopped, usdOf, rel });
 const sendJson = (res, o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
 function api(req, res) {
   if (!LOCAL_HOST.test(req.headers.host || '')) { res.writeHead(403); return res.end(); }
