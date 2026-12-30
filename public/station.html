@@ -70,7 +70,10 @@ section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!im
 .data {min-width:0;flex:1}
 .data span,.file span,.foot span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .data .sub,.muted,time {color:var(--soft);font-size:12px}
+.sessionMeta {display:flex;align-items:baseline;gap:8px}
+.sessionMeta .usage {flex:0 0 auto;max-width:100%}
 .sessionTitle {color:#c9e8da;font-size:12px}
+.sessionTitle:empty {display:none}
 .row time {flex:none}
 .row .hot,.bad {color:#ffa18a}
 .row .good {color:var(--green)}

@@ -203,14 +203,15 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     }
     function finishAgent(id, status) {
       for (const e of s.tools.values()) {
-        if (e.ag === id) result(e.id, status !== 'completed', id);
+        if (e.ag === id) result(e.id, status !== 'completed', id, status === 'completed');
       }
       if (s.agents.delete(id)) send('agentdone', { ag: id, status });
       if (s.jobs.get(id)?.agent) finishJob(id, status);
     }
     function finishJob(id, status) {
+      const job = s.jobs.get(id);
       if (!s.jobs.delete(id)) return;
-      send('bgdone', { id, status });
+      send('bgdone', { id, status, cmd: job.cmd });
       if (s.agents.has(id)) finishAgent(id, status);
     }
     function fileName(x) {
@@ -230,11 +231,11 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       s.tools.set(key, e);
       return e;
     }
-    function result(id, err, owner = ag) {
+    function result(id, err, owner = ag, pending = false) {
       const key = (owner || '') + ':' + id;
       const start = s.tools.get(key);
       s.tools.delete(key);
-      send('result', { ag: owner, id, err: !!err });
+      send('result', { ag: owner, id, err: !!err, ...(pending ? { pending } : { cmd: start?.cmd }) });
       return start;
     }
     function code(id, file, change) {
@@ -244,7 +245,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     }
     function finishTurn(status) {
       if (ag) return finishAgent(ag, status);
-      for (const e of s.tools.values()) if (!e.ag) result(e.id, status !== 'completed');
+      for (const e of s.tools.values()) if (!e.ag) result(e.id, status !== 'completed', ag, status === 'completed');
       send('end', s.exec ? { finished: true } : {});
     }
 
@@ -290,9 +291,9 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       if (o.type === 'user') {
         for (const b of array(content)) {
           if (b?.type !== 'tool_result' || !str(b.tool_use_id)) continue;
-          const start = result(b.tool_use_id, b.is_error);
           const text = str(b.content) || str(b.content?.[0]?.text);
           const job = /^Command running in background with ID: ([\w-]+)|^Async agent launched[\s\S]*?agentId: ([\w-]+)/.exec(text);
+          const start = result(b.tool_use_id, b.is_error, ag, !!job);
           const label = start?.label || 'background job';
           if (job) {
             if (job[2]) agent(job[2], label);
@@ -366,9 +367,10 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
         for (const [key, call] of calls) {
           if (call.parent !== id) continue;
           if (cell) { call.cell = cell; continue; }
+          const err = /(?:Process exited with code |"exit_code"\s*:\s*)-?[1-9]/.test(output);
           if (process && !s.jobs.has(process)) send('bg', { id: process, label: call.e.label, cmd: call.e.cmd, agent: false });
-          if (!process && call.process != null) finishJob(String(call.process), 'completed');
-          result(key, /(?:Process exited with code |"exit_code"\s*:\s*)-?[1-9]/.test(output));
+          if (!process && call.process != null) finishJob(String(call.process), err ? 'failed' : 'completed');
+          result(key, err, ag, !!process);
           calls.delete(key);
         }
       }
@@ -433,10 +435,12 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     calls.delete(id);
     if (edit) for (const [file, change] of changes) if (change) code(id, fileName(file), change);
     const process = item.process_id == null ? '' : String(item.process_id);
-    if (process && /^(running|in_progress)$/.test(item.status)) {
+    const running = process && /^(running|in_progress)$/.test(item.status);
+    const err = /failed|aborted|declined|cancelled/.test(item.status) || (Number.isFinite(item.exit_code) && item.exit_code !== 0);
+    if (running) {
       send('bg', { id: process, label: short(label, 90), cmd: command, agent: false });
-    } else if (process) finishJob(process, str(item.status) || 'completed');
-    result(id, /failed|aborted|declined|cancelled/.test(item.status) || (Number.isFinite(item.exit_code) && item.exit_code !== 0));
+    } else if (process) finishJob(process, err ? 'failed' : str(item.status) || 'completed');
+    result(id, err, ag, !!running);
   }
 
   function poll() {

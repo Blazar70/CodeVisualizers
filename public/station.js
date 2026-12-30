@@ -77,8 +77,9 @@ function agents(now) {
       node('i',row,'dot')
       const data=node('div',row,'data')
       node('span',data)
-      node('span',data,'sessionTitle')
-      node('span',data,'sub')
+      const meta=node('div',data,'sessionMeta')
+      node('span',meta,'sessionTitle')
+      node('span',meta,'sub usage')
       node('span',data,'sub')
       node('time',row)
       row.onclick=()=>track(a.id)
@@ -88,14 +89,15 @@ function agents(now) {
     i++
     const [dot,data,time]=row.children
     dot.style.color=paint(a)
-    const s=a.session, [ident,title,task,usage]=data.children
+    const s=a.session, [ident,meta,task]=data.children, [title,usage]=meta.children
+    meta.hidden=a.ag!=null
     ident.textContent=owner(a)
     title.textContent=a.ag==null ? s.title || '' : ''
     task.textContent=(failed.has(a.id) && !a.ask?'Failed · ':'')+a.task
     task.classList.toggle('hot',a.ask || failed.has(a.id))
     usage.textContent=a.ag==null ? tokens(s.out)+(s.tool==='claude'?' · '+cost(s.usd):'') : ''
     time.textContent=elapsed(now-a.since)
-    row.title=ident.textContent+' — '+a.task+(title.textContent?'\n'+title.textContent:'')+(a.cmd?'\n'+a.cmd:'')
+    row.title=[ident.textContent+' — '+task.textContent,title.textContent,usage.textContent,a.cmd].filter(Boolean).join('\n')
     row.setAttribute('aria-pressed',a.id===follow)
   }
   for (const el of old.values()) el.remove()

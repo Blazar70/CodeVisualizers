@@ -181,6 +181,7 @@ test('both formats, live completions, masking, hook and local routes', async t =
   assert.ok(events.some(e => e.k === 'limits' && e.who === 'codex' && e.five.used === 12 && e.week.used === 30));
   assert.ok(events.some(e => e.k === 'think' && e.ag === 'helper' && e.r === 1));
   assert.ok(events.some(e => e.k === 'bg' && e.id === 'job1' && !e.agent));
+  assert.ok(events.some(e => e.k === 'result' && e.id === 'j' && e.pending));
   assert.ok(events.some(e => e.k === 'tool' && e.s === 'two' && e.id === 'start' && e.cmd === 'rg word'));
   assert.ok(!events.some(e => e.k === 'say' || e.k === 'result' && e.id === 'start'));
   const edits = events.filter(e => e.k === 'code');
@@ -205,7 +206,7 @@ test('both formats, live completions, masking, hook and local routes', async t =
     event('task_complete'));
   fs.appendFileSync(sub, assistant([], { stop_reason: 'end_turn' }));
   fs.appendFileSync(main, line({ type: 'queue-operation', operation: 'enqueue',
-    content: '<task-notification><task-id>job1</task-id><status>completed</status></task-notification>' }));
+    content: '<task-notification><task-id>job1</task-id><status>failed</status></task-notification>' }));
   const live = [];
   for (const k of ['agentdone', 'bgdone', 'end']) while (!live.some(e => e.k === k)) live.push(await next());
   assert.ok(live.every(e => !e.r));
@@ -215,6 +216,7 @@ test('both formats, live completions, masking, hook and local routes', async t =
   assert.ok(live.some(e => e.id === 'start' && e.cat === 'search'));
   assert.ok(live.some(e => e.id === 'read' && e.cat === 'read'));
   assert.ok(live.some(e => e.id === 'read' && e.err));
+  assert.ok(live.some(e => e.k === 'bgdone' && e.id === 'job1' && e.status === 'failed' && e.cmd));
 });
 
 test('late clients recover open tools, jobs, agents and session token totals beyond the history cap', async t => {

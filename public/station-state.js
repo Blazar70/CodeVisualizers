@@ -13,9 +13,7 @@ export const needsUser = a => a.ask || (a.waiting && !a.finished)
 export const shouldAlert = e => !e.r && (e.k==='ask' || (e.k==='end' && !e.finished))
 const failed = status => /error|fail|cancel|abort|kill|reject|timeout/i.test(status)
 const kinds = new Set('session agent agentdone prompt say think tool code result bg bgdone end ask gone usage cost limits'.split(' '))
-function shellLabel(e) {
-  if (e.label && e.label !== e.cmd) return e.label
-  const command = e.cmd || e.name || 'Background job'
+function stripSetup(command) {
   let text = command.trim()
   // Skip setup only at the start. Keep separators inside quoted paths and values.
   const cd = /^cd\s+(?:"[^"]*"|'[^']*'|[^"';&])*(?:&&|;)\s*/i
@@ -25,6 +23,20 @@ function shellLabel(e) {
     if (text === next || !next) return text || command
     text = next
   }
+}
+function shellLabel(e) {
+  return e.label && e.label !== e.cmd ? e.label : stripSetup(e.cmd || e.name || 'Background job')
+}
+const normalize = cmd => cmd && stripSetup(cmd).replace(/"(?:\\.|[^"\\])*"|'[^']*'|\s+/g,m=>/^\s/.test(m)?' ':m)
+const checkCommands = [
+  /^(?:npm|pnpm|yarn|bun|cargo|go|dotnet|mvn|gradlew|make) (?:run )?(?:test|build)\b/i,
+  /^node (?:[^ ]+ )*(?:--test\b|(?:[^ ]*[\\/])?(?:test|build)\.[cm]?js\b)/i,
+  /^(?:npx |bunx |pnpm exec )?(?:pytest|vitest|jest|ctest|tsc|playwright test|vite build)\b/i,
+  /^python(?:3)? -m (?:pytest|unittest|build)\b/i
+]
+function isCheck(cmd) {
+  return (cmd || '').replace(/"(?:\\.|[^"\\])*"|'[^']*'/g,'_').split(/&&|[;|]/).some(part=>
+    checkCommands.some(pattern=>pattern.test(part.trim())))
 }
 export const elapsed = ms => {
   const sec = Math.max(0,Math.floor(ms / 1000))
@@ -41,13 +53,14 @@ export class Station {
   revision = 0
   seen = new Map()
   get failures() { return this.finished.filter(p=>p.unseen) }
-  get machines() { return [...this.processes.values(),...this.failures].filter(p=>p.motor) }
+  get machines() { return [...this.processes.values(),...this.finished].filter(p=>p.motor) }
   assignMachines() {
     // Keep existing positions unless a running job needs a failed job's slot.
     const jobs = [...this.processes.values(),...this.failures]
     for (const p of jobs.slice(machines.length)) p.motor = null
     const free = machines.filter(m=>!jobs.some(p=>p.motor===m))
     for (const p of jobs) p.motor ??= free.shift()
+    for (const p of this.finished) if (!p.unseen && !free.includes(p.motor)) p.motor = null
   }
   clear(p) {
     if (!p.unseen) return
@@ -141,7 +154,8 @@ export class Station {
       Object.assign(this,new Station(),{seen:this.seen,revision:this.revision+1})
       for (const event of e.events) this.ingest({...event,r:1},now)
       // History may have rolled past an unacknowledged failure while offline.
-      for (const p of prior) if (!this.failures.some(f=>f.id===p.id)) {
+      for (const p of prior) if (!this.failures.some(f=>f.id===p.id) &&
+          !(this.sessions.get(p.s)?.successes.get(p.command)>p.end)) {
         p.motor = null
         this.finished = this.finished.filter(f=>f.id!==p.id)
         this.finished.push(p)
@@ -164,7 +178,7 @@ export class Station {
     if (!this.sessions.has(s)) {
       const taken = [...this.sessions.values()].map(v => v.pad)
       const pad = vacancy(rooms.core, taken.concat([...this.crew.values()].map(a=>a.target)))
-      this.sessions.set(s,{ s, pad, project: s, tool: 'claude' })
+      this.sessions.set(s,{ s, pad, project: s, tool: 'claude', successes: new Map() })
       this.member(s,null,e)
     }
     const session = this.sessions.get(s)
@@ -174,16 +188,26 @@ export class Station {
     const procId = e.k.startsWith('bg') ? key(s,'bg',e.id) : key(s,'shell',ag??null,e.id)
     if (e.k === 'bgdone' || e.k === 'result') {
       const p = this.processes.get(procId)
+      const error = !!e.err || failed(e.status)
+      const command = p?.command || normalize(e.cmd)
+      const successes = session.successes
+      if (!error && !e.pending && command) {
+        successes.set(command,Math.max(t,successes.get(command) ?? -Infinity))
+        for (const f of this.failures) if (f.s===s && f.command===command && t>=f.end) this.clear(f)
+      }
       if (p) {
         this.processes.delete(procId)
-        p.end = t
-        p.error = !!e.err || failed(e.status)
-        p.smoke = e.r ? 0 : now+2100
-        p.unseen = p.error && (!e.r || now-t<=recent) && !this.seen.has(p.id)
-        this.record(p.agent,t,(p.error?'Failed ':'Completed ')+p.label)
-        if (!p.unseen) p.motor = null
-        this.finished.unshift(p)
-        this.trimFinished()
+        if (!e.pending) {
+          p.end = t
+          p.error = error
+          p.smoke = error && !e.r ? now+2100 : 0
+          p.unseen = error && (e.k==='bgdone' || t-p.t>=10_000 || isCheck(command)) &&
+            (!e.r || now-t<=recent) && !this.seen.has(p.id) && !(successes.get(command)>t)
+          this.record(p.agent,t,(p.unseen?'Failed ':error?'Exited ':'Completed ')+p.label)
+          if (!p.unseen && !p.smoke) p.motor = null
+          this.finished.unshift(p)
+          this.trimFinished()
+        }
         this.assignMachines()
       }
       const a=this.crew.get(key(s,ag??null))
@@ -196,7 +220,7 @@ export class Station {
     let motor
     if (e.k === 'bg' || (e.k === 'tool' && e.cat === 'shell')) {
       const p = { id:key(procId,t), s, t, agent:this.member(s,ag,e), motor:this.processes.get(procId)?.motor,
-        label:shellLabel(e), cmd:e.cmd }
+        label:shellLabel(e), cmd:e.cmd, command:normalize(e.cmd) }
       this.processes.set(procId,p)
       this.assignMachines()
       motor = p.motor
@@ -258,6 +282,10 @@ export class Station {
   }
   tick(dt,now) {
     this.pulses = this.pulses.filter(p => now-p.start < 880)
+    for (const p of this.finished) if (!p.unseen && p.motor && now>=p.smoke) {
+      p.motor = null
+      this.revision++
+    }
     for (const a of this.crew.values()) {
       if (a.flight > 0) {
         a.flight = Math.max(0,a.flight-dt)

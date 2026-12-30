@@ -42,23 +42,25 @@ const origin='http://127.0.0.1:'+server.address().port
 async function interactions(page,compact) {
   // Use the empty demo so timed actions cannot change the target during a click.
   await page.keyboard.press('0')
-  await page.evaluate(()=>{
+  const longTitle='Build work with a deliberately long title for the agent row'
+  await page.evaluate(longTitle=>{
     const t=Date.now()-5000
     stationTest.ingest({k:'batch',events:[
-      ...['done','work','wait','fail','ask'].map(s=>({k:'session',s,project:s,title:'Build '+s,t})),
+      ...['done','work','wait','fail','ask'].map(s=>({k:'session',s,project:s,title:s==='work'?longTitle:'Build '+s,t})),
       {k:'end',s:'done',finished:true,t},{k:'end',s:'wait',t},{k:'ask',s:'ask',text:'Approve?',t},
       {k:'bg',s:'fail',id:'job',cmd:'cd src && npm test',t},
       {k:'bgdone',s:'fail',id:'job',status:'failed',t:t+1000},
       {k:'bg',s:'work',id:'run',cmd:'cd src && node dev.js',t},
       {k:'usage',s:'work',out:7,t},{k:'usage',s:'work',out:4,t},{k:'cost',s:'work',usd:2,t}
     ]})
-  })
+  },longTitle)
   const rows=page.locator('#agentsBody .row'), strip=page.locator('#activity')
   const order=()=>rows.evaluateAll(list=>list.map(el=>JSON.parse(el.dataset.id)[0]))
   await rows.nth(4).waitFor({state:'attached'})
   assert.deepEqual(await order(),['ask','fail','wait','work','done'])
   assert.equal(await page.title(),'(2) Vesper Station')
   assert.match(await rows.nth(3).textContent(),/Build work.*11 tokens.*\$2\.00/)
+  assert.ok((await rows.nth(3).getAttribute('title')).includes(longTitle+'\n11 tokens · $2.00'))
   assert.match(await page.locator('#totals').textContent(),/11 tokens.*Claude only/)
   assert.equal(await page.locator('#processes small').textContent(),'1 failed')
   assert.equal(await strip.isVisible(),compact)
@@ -69,10 +71,22 @@ async function interactions(page,compact) {
     await page.keyboard.press('0')
     await page.locator('#agents .tab').click()
   }
+  const main=await rows.nth(3).evaluate(row=>{
+    const meta=row.querySelector('.sessionMeta'), [title,usage]=meta.children
+    const lineHeight=parseFloat(getComputedStyle(title).lineHeight)
+    return {height:meta.offsetHeight,lineHeight,ellipsized:title.scrollWidth>title.clientWidth &&
+      getComputedStyle(title).textOverflow==='ellipsis',sameLine:title.offsetTop===usage.offsetTop}
+  })
+  assert.ok(main.sameLine && main.height<=Math.ceil(main.lineHeight))
+  if (!compact) {
+    assert.ok(main.ellipsized)
+    const panel=await page.locator('#agentsBody').boundingBox(), fourth=await rows.nth(3).boundingBox()
+    assert.ok(fourth.y+fourth.height<=panel.y+panel.height)
+  }
   await rows.first().hover()
   await rows.first().focus()
   await page.evaluate(()=>stationTest.ingest({k:'prompt',s:'ask',t:Date.now()}))
-  await page.waitForFunction(()=>document.querySelector('#agentsBody .sub').textContent==='Thinking')
+  await page.waitForFunction(()=>document.querySelector('#agentsBody .row .data > .sub').textContent==='Thinking')
   assert.equal((await order())[0],'ask')
   assert.ok(await rows.first().evaluate(el=>el===document.activeElement))
   await page.mouse.move(10,10)
@@ -158,6 +172,12 @@ async function check(browser,width,height,mode) {
     if (mode==='empty') await interactions(page,width<900)
     if (!mode) {
       if (width<900) await page.locator('#agents .tab').click()
+      assert.match(await page.locator('#totals').textContent(),/20,437 tokens.*\$1\.37.*Claude only/)
+      assert.equal(await page.locator('#agentsBody .row').filter({hasText:'Build star-chart'}).locator('.usage').innerText(),'6,842 tokens · $0.83')
+      assert.equal(await page.locator('#agentsBody .row').filter({hasText:'Build orbital-ui'}).locator('.usage').innerText(),'9,316 tokens')
+      const helper=page.locator('#agentsBody .row').filter({hasText:'Indexer'})
+      assert.equal(await helper.locator('.sessionMeta').isVisible(),false)
+      assert.equal(await helper.locator('.data > :visible').count(),2)
       await page.locator('#agentsBody button').filter({hasText:'Build orbital-ui'}).click()
       await page.waitForFunction(()=>!document.getElementById('stop').hidden)
       if (width<900) await page.locator('#code .tab').click()

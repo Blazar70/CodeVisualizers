@@ -7,8 +7,12 @@ export function demo(mode, seed, send, now = Date.now()) {
   for (const ch of seed || 'vesper') random = (Math.imul(31,random)+ch.charCodeAt(0)) >>> 0
   const pick = list => list[(random = (Math.imul(1664525,random)+1013904223)>>>0) % list.length]
   const people = []
-  for (const [s,tool,project] of [['a','claude','star-chart'],['b','codex','orbital-ui'],['c','claude','telemetry']]) {
+  for (const [s,tool,project,out,usd] of [
+    ['a','claude','star-chart',6842,0.83], ['b','codex','orbital-ui',9316], ['c','claude','telemetry',4279,0.54]
+  ]) {
     add('session',s,{tool,project,title:'Build '+project,model:tool === 'claude' ? 'Opus' : 'GPT'},240)
+    add('usage',s,{out})
+    if (usd!=null) add('cost',s,{usd})
     people.push({s,ag:null})
   }
   const roles = ['Indexer','Test runner','Research','Reviewer','Compiler','Scout','Formatter','Lint','Docs']
