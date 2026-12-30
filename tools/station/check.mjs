@@ -39,6 +39,80 @@ const server=createServer((req,res)=>{
 server.listen(0,'127.0.0.1')
 await once(server,'listening')
 const origin='http://127.0.0.1:'+server.address().port
+async function interactions(page,compact) {
+  // Use the empty demo so timed actions cannot change the target during a click.
+  await page.keyboard.press('0')
+  await page.evaluate(()=>{
+    const t=Date.now()-5000
+    stationTest.ingest({k:'batch',events:[
+      ...['done','work','wait','fail','ask'].map(s=>({k:'session',s,project:s,title:'Build '+s,t})),
+      {k:'end',s:'done',finished:true,t},{k:'end',s:'wait',t},{k:'ask',s:'ask',text:'Approve?',t},
+      {k:'bg',s:'fail',id:'job',cmd:'cd src && npm test',t},
+      {k:'bgdone',s:'fail',id:'job',status:'failed',t:t+1000},
+      {k:'bg',s:'work',id:'run',cmd:'cd src && node dev.js',t},
+      {k:'usage',s:'work',out:7,t},{k:'usage',s:'work',out:4,t},{k:'cost',s:'work',usd:2,t}
+    ]})
+  })
+  const rows=page.locator('#agentsBody .row'), strip=page.locator('#activity')
+  const order=()=>rows.evaluateAll(list=>list.map(el=>JSON.parse(el.dataset.id)[0]))
+  await rows.nth(4).waitFor({state:'attached'})
+  assert.deepEqual(await order(),['ask','fail','wait','work','done'])
+  assert.equal(await page.title(),'(2) Vesper Station')
+  assert.match(await rows.nth(3).textContent(),/Build work.*11 tokens.*\$2\.00/)
+  assert.match(await page.locator('#totals').textContent(),/11 tokens.*Claude only/)
+  assert.equal(await page.locator('#processes small').textContent(),'1 failed')
+  assert.equal(await strip.isVisible(),compact)
+  if (compact) {
+    assert.match(await strip.innerText(),/Needs you/)
+    await strip.click()
+    await page.waitForFunction(()=>document.querySelector('#agentsBody [aria-pressed=true]')?.textContent.includes('Build ask'))
+    await page.keyboard.press('0')
+    await page.locator('#agents .tab').click()
+  }
+  await rows.first().hover()
+  await rows.first().focus()
+  await page.evaluate(()=>stationTest.ingest({k:'prompt',s:'ask',t:Date.now()}))
+  await page.waitForFunction(()=>document.querySelector('#agentsBody .sub').textContent==='Thinking')
+  assert.equal((await order())[0],'ask')
+  assert.ok(await rows.first().evaluate(el=>el===document.activeElement))
+  await page.mouse.move(10,10)
+  assert.equal((await order())[0],'ask')
+  await page.locator('#fit').focus()
+  await page.waitForFunction(()=>document.querySelector('#agentsBody .row').textContent.includes('Build fail'))
+  assert.equal(await page.title(),'(1) Vesper Station')
+  if (compact) await page.locator('#agents .tab').click()
+
+  const point=target=>page.evaluate(target=>{
+    const {cam,world}=stationTest, rect=document.getElementById('world').getBoundingClientRect()
+    const robot=[...world.crew.values()].find(a=>a.session.s==='work')
+    const p=target==='robot' ? robot : world.machines.find(job=>job.label===target).motor
+    return [rect.left+rect.width/2+(p.x-cam.x)*cam.z,rect.top+rect.height/2+(p.y-cam.y-(p===robot?12:4))*cam.z]
+  },target)
+  const [x,y]=await point('robot')
+  await page.mouse.move(x,y)
+  await page.mouse.down()
+  await page.mouse.move(x+8,y)
+  await page.mouse.up()
+  assert.equal(await page.locator('#follow').getAttribute('aria-pressed'),'false')
+  await page.keyboard.press('0')
+  await page.mouse.click(x,y)
+  await page.waitForFunction(()=>document.querySelector('#agentsBody [aria-pressed=true]')?.textContent.includes('Build work'))
+  await page.keyboard.press('0')
+  await page.mouse.click(...await point('node dev.js'))
+  const detail=page.locator('#processesBody .row[aria-pressed=true]')
+  await detail.waitFor()
+  assert.match(await detail.textContent(),/Running.*cd src && node dev.js.*Claude · work.*s$/)
+  if (compact) {
+    assert.match(await strip.innerText(),/Failed npm test/)
+    await strip.click()
+  } else await page.mouse.click(...await point('npm test'))
+  assert.match(await detail.textContent(),/Failed.*cd src && npm test.*Claude · fail.*1s/)
+  assert.equal(await page.evaluate(()=>stationTest.world.failures.length),0)
+  assert.equal(await page.locator('#processes small').textContent(),'1')
+  await page.locator('#processesBody .row').first().focus()
+  await page.keyboard.press('Enter')
+  assert.match(await detail.textContent(),/Running/)
+}
 async function check(browser,width,height,mode) {
   const page=await browser.newPage({viewport:{width,height},colorScheme:'dark'})
   const errors=[]
@@ -81,9 +155,10 @@ async function check(browser,width,height,mode) {
     },mode)
     assert.ok(sample[0]>0)
     console.log(width+'×'+height,mode||'demo',sample[0]+' frames, median '+sample[1]+' ms, p95 '+sample[2]+' ms')
+    if (mode==='empty') await interactions(page,width<900)
     if (!mode) {
       if (width<900) await page.locator('#agents .tab').click()
-      await page.locator('#agentsBody button').nth(1).click()
+      await page.locator('#agentsBody button').filter({hasText:'Build orbital-ui'}).click()
       await page.waitForFunction(()=>!document.getElementById('stop').hidden)
       if (width<900) await page.locator('#code .tab').click()
       await page.locator('.expand').click()

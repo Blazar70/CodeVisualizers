@@ -217,24 +217,32 @@ test('both formats, live completions, masking, hook and local routes', async t =
   assert.ok(live.some(e => e.id === 'read' && e.err));
 });
 
-test('late clients recover open tools, jobs and agents beyond the history cap', async t => {
+test('late clients recover open tools, jobs, agents and session token totals beyond the history cap', async t => {
   const { claude, codex, start, connect } = await fixture(t);
   const main = path.join(claude, 'one.jsonl');
   fs.writeFileSync(main, assistant([tool('launch', 'Agent', { description: 'review' })]) +
     line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'launch',
       content: 'Async agent launched\nagentId: a1' }] } }) +
-    assistant([tool('long', 'Bash', { command: 'sleep 600' })]));
+    assistant([tool('long', 'Bash', { command: 'sleep 600' })], { id:'m1', usage:{ output_tokens:7 } }) +
+    assistant([], { id:'m2', usage:{ output_tokens:11 } }));
   const run = path.join(codex, 'two.jsonl');
+  const usage = output_tokens => event('token_count', { info:{ total_token_usage:{ output_tokens } } });
   fs.writeFileSync(run, item('AgentMessage', { content: 'outside initial window' }) +
-    'x'.repeat(2 * 1024 * 1024) + '\n' + item('Reasoning'));
+    'x'.repeat(2 * 1024 * 1024) + '\n' + item('Reasoning') + usage(9));
   await start();
   const first = await connect();
   assert.ok(!first.events.some(e => e.text === 'outside initial window'));
   assert.ok(first.events.some(e => e.k === 'think' && e.s === 'two'));
-  fs.appendFileSync(run, item('Reasoning').repeat(1510) + event('turn_aborted'));
+  fs.appendFileSync(run, usage(14) + item('Reasoning').repeat(1510) + usage(17) + event('turn_aborted'));
+  const delta = await first.next();
+  assert.equal(delta.k, 'usage');
+  assert.equal(delta.out, 5);
   while ((await first.next()).k !== 'end') {}
   const { events } = await connect();
   assert.equal(events.length, 1500);
+  // Each batch starts from zero. One pinned usage per session replaces all
+  // deltas, including those still inside the last 1500 events.
+  assert.deepEqual(events.filter(e => e.k === 'usage').map(e => [e.s,e.out]).sort(), [['one',18],['two',17]]);
   assert.ok(events.some(e => e.k === 'agent' && e.ag === 'a1' && e.label === 'review'));
   assert.ok(events.some(e => e.k === 'bg' && e.id === 'a1' && e.agent));
   assert.equal(events.filter(e => e.k === 'tool' && e.id === 'long').length, 1);

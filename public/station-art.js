@@ -1,5 +1,5 @@
 import { W, H, rooms, fixtures, links } from './station-map.js'
-import { elapsed } from './station-state.js'
+import { elapsed, name } from './station-state.js'
 
 const ink = '#080e1b', iron = '#27374a', steel = '#577187', light = '#a3b9bf'
 const amber = '#ffb04a', ice = '#70eaff', lime = '#7bff91'
@@ -576,11 +576,14 @@ function robot(a,t,selected) {
     } else if (id==='hangar') box(x+9,b-10,2,9,amber)
   }
 }
-function motor(p,t) {
+function motor(p,t,now) {
   if (!p.motor) return
   const {x,y} = p.motor
   if (p.error) {
+    oval(x,y-4,7,7,'#ce302d')
+    lamp(x-3,y+5,'#ff6653',6)
     glow(x,y-4,26,'#ff3221',.75)
+    if (now>=p.smoke) return
     for (let i=0;i<6;i++) {
       const f = (t/1000+i/6)%1
       oval(x+sin(i*4+f*4)*5,y-4-24*f,2+round(f*3),3,'#f4514588')
@@ -594,16 +597,38 @@ function motor(p,t) {
   lamp(x-3,y+5,lime,6)
   glow(x,y-4,16,amber,.54)
 }
-function label(ctx,x,y,text,k,size=12) {
+const shorten = (text,n) => text.length>n ? text.slice(0,n-1)+'…' : text
+function speech(message) {
+  const text=message.trim().replace(/\s+/g,' ')
+  if (text.length<=28) return text
+  const split=text.lastIndexOf(' ',28)
+  const at=split>12 ? split : 28
+  return text.slice(0,at)+'\n'+shorten(text.slice(at).trim(),28)
+}
+function label(ctx,x,y,text,k,size=12,taken,kind) {
   ctx.font = 'bold '+size+'px Consolas, monospace'
   ctx.textAlign='center'
   ctx.textBaseline='middle'
-  const w = Math.ceil(ctx.measureText(text).width)+14
+  const lines=text.split('\n')
+  const w=Math.ceil(Math.max(...lines.map(line=>ctx.measureText(line).width)))+14
+  const h=(size+2)*lines.length+6
+  if (kind==='speech') {
+    x=Math.max(w/2,Math.min(ctx.canvas.width-w/2,x))
+    y-=h/2
+    // Move upward past obstacles in order, so we never cross back into a room label.
+    taken.sort((a,b)=>b.y-a.y)
+  }
+  if (kind) for (const b of taken) {
+    if (Math.abs(x-b.x)>=(w+b.w)/2+2 || Math.abs(y-b.y)>=(h+b.h)/2+2) continue
+    if (kind==='name') return
+    y=b.y-(h+b.h)/2-3
+  }
+  taken?.push({x,y,w,h})
   ctx.fillStyle = '#09141ef5'
-  ctx.fillRect(round(x-w/2),round(y-size/2-4),w,size+8)
+  ctx.fillRect(round(x-w/2),round(y-h/2),w,h)
   ctx.fillStyle = k
-  ctx.fillRect(round(x-w/2),round(y-size/2-4),3,size+8)
-  ctx.fillText(text,round(x)+1,round(y)+1)
+  ctx.fillRect(round(x-w/2),round(y-h/2),3,h)
+  lines.forEach((line,i)=>ctx.fillText(line,round(x)+1,round(y-h/2)+size/2+5+i*(size+2)))
 }
 
 export function renderer(screen) {
@@ -620,7 +645,7 @@ export function renderer(screen) {
   for (const r of Object.values(rooms)) { hull(r,rand); detail(r) }
   fixtures.forEach(fixture)
   const stars = Array.from({length:650},()=>[rand(),rand(),rand()])
-  return (world,cam,now,reduce,follow) => {
+  return (world,cam,now,reduce,follow,hover,selected,fitScale) => {
     const {width:w,height:h} = screen, z=cam.z, t=reduce?0:now%3600000
     const ox=round(w/2-cam.x*z), oy=round(h/2-cam.y*z)
     const visible=(x,y,r=40)=> x*z+ox>=-r*z && x*z+ox<=w+r*z && y*z+oy>=-r*z && y*z+oy<=h+r*z
@@ -658,32 +683,47 @@ export function renderer(screen) {
       box(x-2,y-2,5,5,color)
       box(x-1,y-1,3,3,'#fffddf')
     }
-    const running = [...world.processes.values()].filter(p=>p.motor && visible(p.motor.x,p.motor.y,55))
-    for (const p of running) motor(p,t)
-    for (const p of world.finished) if (p.error && now<p.smoke && p.motor && visible(p.motor.x,p.motor.y)) motor(p,t)
+    const jobs = world.machines.filter(p=>visible(p.motor.x,p.motor.y,55))
+    for (const p of jobs) motor(p,t,now)
     for (const a of crew.sort((a,b)=>a.y-b.y)) if (!a.flight && visible(a.x,a.y)) robot(a,t,a.id===follow)
     ctx.restore()
     if (!world.crew.size) box(0,0,w,h,'#040b1790')
+    const taken=[]
     for (const r of Object.values(rooms)) {
       const x = ox+z*(r.x+r.w/2), y = oy+z*(r.y+2)
-      if (x>-80 && x<w+80 && y>-15 && y<h+15) label(ctx,x,y,r.name.toUpperCase(),r.color,z>2?14:12)
+      if (x>-80 && x<w+80 && y>-15 && y<h+15) label(ctx,x,y,r.name.toUpperCase(),r.color,z>2?14:12,taken)
     }
-    for (const p of running) {
+    for (const p of jobs) {
       const count = Math.floor((z*32-2)/7.3)
-      if (count<5) continue
       const x=round(ox+p.motor.x*z), y=round(oy+(p.motor.y-4)*z)
-      const str=p.label.length>count ? p.label.slice(0,count-1)+'…' : p.label
-      const time=elapsed(now-p.t).replace('m ',':').replace(/(\d+:\d+)s/,'$1')
+      const color=p.error?'#ffa18a':'#ffe2ae'
+      if (count<5) {
+        if (p===(hover?.motor ? hover : selected)) label(ctx,x,y-18,shorten(p.label,24),color)
+        continue
+      }
+      const str=shorten(p.label,count)
+      const time=elapsed((p.end??now)-p.t).replace('m ',':').replace(/(\d+:\d+)s/,'$1')
       ctx.font='bold 12px Consolas, monospace'
       ctx.textAlign='center'
       ctx.textBaseline='middle'
-      for (const [s,dy,k] of [[str,-1,'#ffe2ae'],[time,1,'#c0ffab']]) {
+      for (const [s,dy,k] of [[str,-1,color],[time,1,p.error?color:'#c0ffab']]) {
         const py=y+dy*round(16*z-7)
         box(x-Math.floor(15*z),py-6,Math.floor(30*z),13,'#07121cef')
         ctx.fillStyle=k
         ctx.fillText(s,x,py+1)
       }
     }
-    for (const a of crew) if (a.ask && visible(a.x,a.y)) label(ctx,ox+a.x*z,oy+(a.y-32)*z,'NEEDS YOU','#ffca65')
+    const robots=crew.filter(a=>!a.flight && visible(a.x,a.y))
+    for (const a of robots) {
+      const x=ox+a.x*z, y=oy+(a.y-34)*z
+      if (a.ask) label(ctx,x,y,'NEEDS YOU','#ffca65',12,taken)
+      if (now<a.speechUntil) label(ctx,x,y-4,speech(a.message),'#e3f5ed',12,taken,'speech')
+    }
+    const priority=a=>a===hover || a.id===follow
+    for (const a of robots.sort((a,b)=>priority(b)-priority(a))) {
+      if (!priority(a) && z<2.2*fitScale) continue
+      const text=a.ag==null ? a.session.project : name(a)
+      label(ctx,ox+a.x*z,oy+a.y*z+14,shorten(text,24),paint(a),12,taken,'name')
+    }
   }
 }

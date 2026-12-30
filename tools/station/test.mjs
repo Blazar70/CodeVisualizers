@@ -1,7 +1,7 @@
 // Offline contract and movement checks. Run with node tools/station/test.mjs.
 import assert from 'node:assert/strict'
-import {rooms,fixtures,route,walkable,vacancy} from '../../public/station-map.js'
-import {Station} from '../../public/station-state.js'
+import {rooms,fixtures,route,walkable,vacancy,machines} from '../../public/station-map.js'
+import {Station,needsUser,shouldAlert} from '../../public/station-state.js'
 import {demo} from '../../public/station-demo.js'
 
 let samples=0
@@ -125,4 +125,66 @@ assert.equal(world.crew.size,1)
 assert.ok([...world.crew.values()][0].waiting)
 world.ingest({k:'batch',events:[]})
 assert.equal(world.crew.size,0)
+assert.equal(world.failures.length,1,'unseen shell failure survives reconnect after its session leaves')
+world.clear(world.failures[0])
+
+for (const k of ['ask','end']) {
+  assert.ok(shouldAlert({k}))
+  assert.ok(!shouldAlert({k,r:1}))
+}
+assert.ok(!shouldAlert({k:'end',finished:true}))
+assert.ok(!shouldAlert({k:'batch',events:[{k:'ask'}]}))
+const snapshot={k:'batch',events:[
+  ...['done','work','wait','other','fail','ask'].map(s=>({k:'session',s,t:0})),
+  {s:'work',k:'usage',out:7},{s:'work',k:'usage',out:4},{s:'other',k:'usage',out:31},
+  {s:'work',k:'cost',usd:1},{s:'work',k:'cost',usd:3},
+  {s:'done',k:'end',t:1,finished:true},{s:'wait',k:'end',t:2},
+  {s:'fail',k:'bg',id:'old',t:3},{s:'fail',k:'bgdone',id:'old',t:4,status:'failed'},
+  {s:'fail',k:'bg',id:'recent',t:5,cmd:'npm test'},{s:'fail',k:'bgdone',id:'recent',t:6,status:'failed'},
+  {s:'ask',k:'ask',text:'Approve?',t:7},{s:'work',k:'say',text:'Replay',t:8}
+]}
+const now=900005
+world.ingest(snapshot,now)
+world.ingest(snapshot,now)
+assert.equal(world.sessions.get('work').out,11)
+assert.equal(world.sessions.get('other').out,31)
+assert.equal(world.sessions.get('work').usd,3)
+assert.deepEqual(world.orderedCrew().map(a=>a.session.s),['ask','fail','wait','work','other','done'])
+assert.equal(world.orderedCrew().filter(needsUser).length,2)
+assert.equal(world.activity().session.s,'ask')
+const worker=world.orderedCrew()[3]
+assert.equal(worker.speechUntil,0)
+world.ingest({k:'say',s:'work',text:'Live',t:now},now)
+assert.equal(worker.speechUntil,now+6000)
+send('prompt',{s:'ask'})
+assert.equal(world.failures.length,1)
+const failure=world.failures[0]
+assert.equal(world.activity(),failure)
+assert.equal(world.hit(failure.motor.x,failure.motor.y),failure)
+for (let i=0;i<25;i++) {
+  send('bg',{id:i})
+  send('bgdone',{id:i,status:'completed'})
+}
+assert.ok(world.finished.includes(failure) && failure.motor)
+for (let i=0;i<machines.length;i++) send('bg',{id:i})
+assert.ok(!failure.motor)
+assert.equal(new Set(world.machines.map(p=>p.motor)).size,machines.length)
+send('bgdone',{id:0,status:'completed'})
+assert.ok(failure.motor)
+world.clear(failure)
+assert.ok(!failure.motor)
+world.ingest(snapshot,now)
+assert.equal(world.failures.length,0)
+for (let i=0;i<22;i++) {
+  send('bg',{id:i,label:'job '+i})
+  send('bgdone',{id:i,status:'failed'})
+}
+assert.equal(world.finished.length,20)
+assert.equal(world.failures.at(-1).label,'job 2')
+const [back,front]=[...world.crew.values()]
+Object.assign(back,{x:10,y:30})
+Object.assign(front,{x:10,y:32})
+assert.equal(world.hit(10,20),front)
+front.flight=.5
+assert.equal(world.hit(10,20),back)
 console.log('Passed contract, destinations, retargeting and '+samples+' movement samples.')

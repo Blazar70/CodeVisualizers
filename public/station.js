@@ -1,5 +1,5 @@
 import { W, H, rooms, links } from './station-map.js'
-import { Station, elapsed } from './station-state.js'
+import { Station, elapsed, name, needsUser, shouldAlert } from './station-state.js'
 import { renderer, paint } from './station-art.js'
 import { demo } from './station-demo.js'
 
@@ -9,7 +9,7 @@ const compact = matchMedia('(max-width:899px)'), reduced = matchMedia('(prefers-
 const params = new URLSearchParams(location.search)
 const cam = {x:W/2,y:H/2,z:1}
 const panels = {}, dialog = document.querySelector('dialog')
-let follow, drag, fitScale, lastEdit, demoNext, feed, retry, ready=false
+let follow, drag, pointer, hover, selected, fitScale, lastEdit, demoNext, feed, retry, ready=false
 let dirty=true, lastRevision=-1, lastSecond=-1
 function node(tag,parent,cls,text) {
   const el=document.createElement(tag)
@@ -60,11 +60,16 @@ for (const [title,path] of [
 }
 compact.onchange=()=>Object.values(panels).forEach(p=>openPanel(p,!compact.matches))
 
-const name = a => a.label || (a.ag==null ? (a.session.tool==='codex'?'Codex':'Claude') : a.ag)
+const owner = a => name(a)+' · '+a.session.project
+const tokens = n => (n || 0).toLocaleString('en-US')+' tokens'
+const cost = usd => '$'+(usd || 0).toFixed(2)
+for (const event of ['pointerleave','focusout']) panels.agents.body.addEventListener(event,()=>{lastSecond=-1})
 function agents(now) {
   const {body}=panels.agents
   const old=new Map([...body.children].map(el=>[el.dataset.id,el]))
-  for (const a of world.crew.values()) {
+  const sort=!body.matches(':hover, :focus-within'), failed=world.failedOwners
+  let i=0
+  for (const a of world.orderedCrew(failed)) {
     let row=old.get(a.id)
     if (!row) {
       row=node('button',body,'row')
@@ -72,37 +77,85 @@ function agents(now) {
       node('i',row,'dot')
       const data=node('div',row,'data')
       node('span',data)
+      node('span',data,'sessionTitle')
+      node('span',data,'sub')
       node('span',data,'sub')
       node('time',row)
       row.onclick=()=>track(a.id)
     }
     old.delete(a.id)
+    if (sort && body.children[i]!==row) body.insertBefore(row,body.children[i])
+    i++
     const [dot,data,time]=row.children
     dot.style.color=paint(a)
-    data.firstChild.textContent=name(a)+' · '+a.session.project
-    data.lastChild.textContent=a.task
-    data.lastChild.classList.toggle('hot',!!a.ask)
+    const s=a.session, [ident,title,task,usage]=data.children
+    ident.textContent=owner(a)
+    title.textContent=a.ag==null ? s.title || '' : ''
+    task.textContent=(failed.has(a.id) && !a.ask?'Failed · ':'')+a.task
+    task.classList.toggle('hot',a.ask || failed.has(a.id))
+    usage.textContent=a.ag==null ? tokens(s.out)+(s.tool==='claude'?' · '+cost(s.usd):'') : ''
     time.textContent=elapsed(now-a.since)
-    row.title=data.firstChild.textContent+' — '+a.task+(a.cmd?'\n'+a.cmd:'')
+    row.title=ident.textContent+' — '+a.task+(title.textContent?'\n'+title.textContent:'')+(a.cmd?'\n'+a.cmd:'')
     row.setAttribute('aria-pressed',a.id===follow)
   }
   for (const el of old.values()) el.remove()
   if (!world.crew.size) node('p',body,'muted','No agents on board')
 }
+function selectProcess(p) {
+  selected=p
+  world.clear(p)
+  openPanel(panels.processes,true)
+  processes(Date.now())
+  panels.processes.body.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'})
+  dirty=true
+}
 function processes(now) {
-  const {body}=panels.processes, scroll=body.scrollTop
-  body.replaceChildren()
-  for (const p of [...world.processes.values(),...world.finished]) {
-    const row=node('div',body,'row')
-    const mark=p.end ? (p.error?'Failed':'OK') : '●'
-    node('span',row,'status '+(p.error?'bad':'good'),mark)
-    const data=node('div',row,'data')
-    node('span',data,null,p.label)
+  const {body,count}=panels.processes, failures=world.failures.length
+  count.textContent=failures ? failures+' failed' : world.processes.size
+  count.classList.toggle('bad',!!failures)
+  const jobs=[...world.processes.values(),...world.finished]
+  selected=selected && jobs.find(p=>p.id===selected.id)
+  const old=new Map([...body.children].map(el=>[el.dataset.id,el]))
+  for (const [i,p] of jobs.entries()) {
+    let group=old.get(p.id)
+    if (!group) {
+      group=node('div',body,'job')
+      group.dataset.id=p.id
+      const row=node('button',group,'row')
+      node('span',row)
+      const data=node('div',row,'data')
+      node('span',data)
+      node('span',data,'sub')
+      node('time',row)
+      node('button',group,'clear','Clear')
+    }
+    old.delete(p.id)
+    if (body.children[i]!==group && !body.matches(':focus-within')) body.insertBefore(group,body.children[i])
+    const [row,clear]=group.children, [status,data,time]=row.children
+    const show=selected===p
+    status.className='status '+(p.error?'bad':'good')
+    status.textContent=p.end==null ? (show?'Running':'●') : p.error?'Failed':'OK'
+    data.firstChild.textContent=show ? p.cmd || p.label : p.label
+    data.lastChild.textContent=show ? owner(p.agent) : ''
+    time.textContent=elapsed((p.end??now)-p.t)
     row.title=p.cmd || p.label
-    node('time',row,null,elapsed((p.end??now)-p.t))
+    row.setAttribute('aria-pressed',show)
+    row.onclick=()=>selectProcess(p)
+    clear.hidden=!p.unseen
+    clear.setAttribute('aria-label','Clear failure '+p.label)
+    clear.onclick=()=>{world.clear(p);row.focus()}
   }
+  for (const el of old.values()) el.remove()
   if (!body.childElementCount) node('p',body,'muted','No processes')
-  body.scrollTop=scroll
+}
+function activity() {
+  const item=world.activity(), strip=$('activity')
+  strip.disabled=!item
+  strip.classList.toggle('bad',!!item && (item.unseen || needsUser(item)))
+  if (!item) strip.textContent='No activity'
+  else if (item.unseen) strip.textContent=owner(item.agent)+' · Failed '+item.label
+  else strip.textContent=owner(item)+' · '+(needsUser(item) ? item.task : item.action?.text || item.task)
+  strip.onclick=()=>item.unseen ? selectProcess(item) : track(item.id)
 }
 function showEdit(a) {
   const {body}=panels.code, edit=a?.edit
@@ -145,9 +198,17 @@ function update(now) {
   if (follow && !world.crew.has(follow)) track()
   $('quiet').hidden=world.crew.size>0 || !ready
   $('crewCount').textContent=panels.agents.count.textContent=world.crew.size
-  $('jobCount').textContent=panels.processes.count.textContent=world.processes.size
+  $('jobCount').textContent=world.processes.size
+  let out=0, usd=0
+  for (const s of world.sessions.values()) {
+    out+=s.out || 0
+    if (s.tool==='claude') usd+=s.usd || 0
+  }
+  $('tokens').textContent=tokens(out)
+  $('cost').textContent=cost(usd)+' · Claude only'
   agents(now)
   processes(now)
+  if (compact.matches) activity()
   showEdit(world.editor(follow))
   if (lastRevision!==world.revision) limits()
   lastRevision=world.revision
@@ -168,7 +229,7 @@ function track(id) {
   if (a) {
     $('stop').textContent='Following '+name(a)+'  ×'
     cam.z=Math.max(cam.z,2.65)
-    if (compact.matches) openPanel(panels.agents,false)
+    if (compact.matches) for (const p of Object.values(panels)) openPanel(p,false)
     clamp()
   }
   lastSecond=-1
@@ -228,22 +289,40 @@ screen.onwheel=e=>{
   zoom(e.deltaY<0?1.15:1/1.15,e.offsetX,e.offsetY)
 }
 screen.onpointerdown=e=>{
-  if (e.button!==0) return
+  if (e.button!==0 || drag) return
   screen.setPointerCapture(e.pointerId)
-  drag={x:e.clientX,y:e.clientY,cx:cam.x,cy:cam.y}
-  track()
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,cx:cam.x,cy:cam.y}
 }
 screen.onlostpointercapture=()=>{drag=null}
+function hit(x,y) {
+  return world.hit((x-Math.round(screen.width/2-cam.x*cam.z))/cam.z,
+    (y-Math.round(screen.height/2-cam.y*cam.z))/cam.z)
+}
+function updateHover(refresh=false) {
+  const target=pointer && !drag?.moved && hit(pointer.x,pointer.y)
+  if (!refresh && hover===target) return
+  if (hover!==target) dirty=true
+  hover=target
+  screen.style.cursor=hover?'pointer':''
+  screen.title=hover?.motor ? (hover.cmd || hover.label)+' · '+elapsed((hover.end??Date.now())-hover.t) : hover ? owner(hover) : ''
+}
+screen.onpointerleave=()=>{pointer=null;updateHover()}
 screen.onpointermove=e=>{
-  if (drag) {
-    cam.x=drag.cx-(e.clientX-drag.x)/cam.z
-    cam.y=drag.cy-(e.clientY-drag.y)/cam.z
-    clamp()
-  } else {
-    const x=cam.x+(e.offsetX-screen.width/2)/cam.z, y=cam.y+(e.offsetY-screen.height/2)/cam.z
-    const job=[...world.processes.values()].find(p=>p.motor && Math.abs(x-p.motor.x)<16 && Math.abs(y-p.motor.y+4)<16)
-    screen.title=job?(job.cmd || job.label)+' · '+elapsed(Date.now()-job.t):''
-  }
+  if (e.pointerType!=='touch') pointer={x:e.offsetX,y:e.offsetY}
+  if (!drag || drag.id!==e.pointerId) return
+  const dx=e.clientX-drag.x, dy=e.clientY-drag.y
+  if (!drag.moved && Math.hypot(dx,dy)<=4) return
+  if (!drag.moved) track()
+  drag.moved=true
+  cam.x=drag.cx-dx/cam.z
+  cam.y=drag.cy-dy/cam.z
+  clamp()
+}
+screen.onpointerup=e=>{
+  if (!drag || drag.id!==e.pointerId || drag.moved || Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>4) return
+  const item=hit(e.offsetX,e.offsetY)
+  if (item?.motor) selectProcess(item)
+  else track(item?.id)
 }
 const radar=$('radar'), mini=radar.getContext('2d')
 $('mini').onclick=e=>{
@@ -284,7 +363,55 @@ function signal(text,kind) {
   $('signal').textContent=text
   $('signal').dataset.kind=kind
 }
-function ingest(e) {world.ingest(e); ready=true}
+let audio
+function wake() {
+  audio ??= new AudioContext()
+  audio.resume()
+}
+function chime() {
+  if (!audio || !enabled('chime')) return
+  for (const [i,hz] of [523,784].entries()) {
+    const osc=audio.createOscillator(), gain=audio.createGain(), at=audio.currentTime+i*.16
+    osc.frequency.value=hz
+    gain.gain.setValueAtTime(.0001,at)
+    gain.gain.exponentialRampToValueAtTime(.12,at+.02)
+    gain.gain.exponentialRampToValueAtTime(.0001,at+.4)
+    osc.connect(gain).connect(audio.destination)
+    osc.start(at)
+    osc.stop(at+.42)
+  }
+}
+const enabled=id=>$(id).getAttribute('aria-checked')==='true'
+for (const id of ['alerts','chime']) {
+  const button=$(id), key='station-'+id
+  button.disabled=!(id==='alerts'?'Notification' in window:'AudioContext' in window)
+  if (button.disabled) continue
+  try { button.setAttribute('aria-checked',localStorage.getItem(key)==='true') } catch {}
+  button.onclick=async()=>{
+    const on=!enabled(id)
+    if (on && id==='alerts' && Notification.permission!=='granted') {
+      if (await Notification.requestPermission()!=='granted') return alert('Desktop alerts are blocked in browser settings.')
+    }
+    button.setAttribute('aria-checked',on)
+    try { localStorage.setItem(key,on) } catch {}
+    if (on && id==='chime') { wake(); chime() }
+  }
+}
+if (enabled('chime')) for (const type of ['pointerdown','keydown']) addEventListener(type,wake,{once:true})
+function ingest(e) {
+  world.ingest(e)
+  ready=true
+  // Frames pause in hidden tabs. Attention signals must still update immediately.
+  const count=[...world.crew.values()].filter(needsUser).length
+  const title=(count?'('+count+') ':'')+'Vesper Station'
+  if (document.title!==title) document.title=title
+  if (!shouldAlert(e)) return
+  chime()
+  if (enabled('alerts') && Notification.permission==='granted') {
+    const a=world.crew.get(JSON.stringify([e.s,e.ag??null]))
+    try { new Notification(owner(a),{body:a.task,tag:a.id}) } catch {} // Some mobile browsers only support service worker notifications.
+  }
+}
 function connect() {
   feed=new EventSource('/events/station')
   feed.onopen=()=>signal('Live','live')
@@ -309,9 +436,10 @@ function frame(stamp) {
   if (change) update(now)
   const a=world.crew.get(follow)
   if (a) { cam.x=a.x; cam.y=a.y-8 }
+  if (pointer) updateHover(change)
   const moving=[...world.crew.values()].some(a=>a.path.length || a.flight)
   if (dirty || change || moving || !reduced.matches && world.crew.size) {
-    draw(world,cam,now,reduced.matches,follow)
+    draw(world,cam,now,reduced.matches,follow,hover,selected,fitScale)
     if (dirty || change || stamp-lastMap>90) { minimap(); lastMap=stamp }
     dirty=moving
   }

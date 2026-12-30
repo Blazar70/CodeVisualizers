@@ -29,6 +29,13 @@ h1 svg {width:32px;height:32px;color:var(--green);filter:drop-shadow(0 0 6px #55
 #openIn button {margin:9px 6px 6px 0;border:1px solid #446e5d;border-radius:4px;padding:6px 10px;color:var(--text)}
 #openIn button[aria-pressed=true] {background:var(--green);color:var(--ink)}
 #openIn small {display:block;color:var(--soft)}
+#settings [role=switch] {display:flex;justify-content:space-between;align-items:center;width:100%;min-width:190px;margin-bottom:10px;color:var(--text)}
+#settings [role=switch]:after {content:'';width:32px;height:18px;border-radius:10px;background:radial-gradient(circle at 9px 50%,white 6px,transparent 7px) #39504d}
+#settings [aria-checked=true]:after {background:radial-gradient(circle at 23px 50%,var(--ink) 6px,transparent 7px) var(--green)}
+#settings [disabled] {opacity:.5;cursor:default}
+#totals {color:var(--soft);font-size:12px;white-space:nowrap}
+#totals span {display:block}
+#activity {display:none}
 #zoom {min-width:48px;text-align:center;color:var(--soft)}
 .counts {width:calc(var(--rail) - 16px);border-left:1px solid var(--line);height:100%;padding-left:16px;justify-content:space-between;gap:4px}
 .counts b {color:var(--green);font-size:16px}
@@ -63,10 +70,16 @@ section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!im
 .data {min-width:0;flex:1}
 .data span,.file span,.foot span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .data .sub,.muted,time {color:var(--soft);font-size:12px}
+.sessionTitle {color:#c9e8da;font-size:12px}
 .row time {flex:none}
 .row .hot,.bad {color:#ffa18a}
 .row .good {color:var(--green)}
 .row .status {font-size:12px;flex:none}
+.job {display:flex;align-items:center}
+.job .row {flex:1;min-width:0}
+.job .clear {margin-right:8px;color:#ffa18a;border:1px solid var(--line);padding:4px 6px;border-radius:4px}
+.job [aria-pressed=true] .data span {white-space:pre-wrap;overflow-wrap:anywhere}
+.tab small.bad,#activity.bad {color:#ffa18a}
 .muted {margin:12px 14px}
 .file {padding:7px 12px;gap:8px;position:sticky;top:0;background:#0e1d20;border-bottom:1px solid var(--line)}
 .file span {flex:1;direction:rtl;text-align:left;unicode-bidi:plaintext}
@@ -94,7 +107,9 @@ dialog .content {max-height:calc(86vh - 42px)}
   .counts {display:none}
 }
 @media(max-width:899px) {
-  main {inset:52px 0 46px}
+  main {inset:52px 0 78px}
+  #activity {display:block;position:fixed;inset:auto 0 46px;width:100%;height:32px;padding:0 12px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--green);background:#102323;border-top:1px solid var(--line)}
+  #activity:hover {background:#1d3b36}
   header {padding:0 9px;height:52px;gap:12px}
   h1 {font-size:14px;letter-spacing:.6px;gap:6px}
   h1 svg {width:26px}
@@ -103,20 +118,26 @@ dialog .content {max-height:calc(86vh - 42px)}
   .heading {height:46px}
   .tab {justify-content:center;gap:6px;padding:0;letter-spacing:.3px;font-size:12px}
   .tab:after,.tab small {display:none}
+  #processes .tab small.bad {display:inline}
   .open .tab {background:#1d3b36;box-shadow:inset 0 -2px var(--green)}
-  aside .content {position:fixed;inset:auto 0 46px;height:min(46vh,370px);background:#091516fc;border-top:1px solid #548470;box-shadow:0 -14px 30px #03091577}
-  .expand {position:fixed;right:8px;bottom:calc(46px + min(46vh,370px) + 6px);background:#122a27;border:1px solid #548470}
+  aside .content {position:fixed;inset:auto 0 78px;height:min(46vh,370px);background:#091516fc;border-top:1px solid #548470;box-shadow:0 -14px 30px #03091577}
+  .expand {position:fixed;right:8px;bottom:calc(78px + min(46vh,370px) + 6px);background:#122a27;border:1px solid #548470}
   #mini {left:8px;bottom:8px}
   #radar {width:102px;height:72px}
   body:has(section.open) #mini {display:none}
   body:has(section.open) #stop {bottom:calc(46px + min(46vh,370px))}
   #limits .content {height:auto;padding-block:8px}
 }
-@media(max-width:640px) {
+@media(max-width:760px) {
+  header {height:70px;padding-bottom:20px}
+  main {top:70px}
+  #totals {position:absolute;bottom:5px;left:10px;font-size:11px}
+  #totals span {display:inline;margin-right:12px}
   .tools span:not(#zoom),#zoom {display:none}
   .tools {gap:3px}
   .tools button {min-width:29px;padding:0 5px}
   .tab svg {display:none}
+  #processes .tab {flex-wrap:wrap;align-content:center;gap:2px 5px}
 }
 @media(max-width:460px) {
   header {gap:6px}
@@ -129,6 +150,7 @@ dialog .content {max-height:calc(86vh - 42px)}
 <header>
   <h1><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 10 12 5h9l6 6v10l-6 6H11l-5-5V11Z"/><path d="m5 15-3 5v3l5 1 19-9 4-5-1-2-5 1M12 13l4 8 5-10" stroke-width="2.3"/></svg><span>Vesper Station</span></h1>
   <div role="status" class="mode" id="signal">Connecting</div>
+  <div id="totals"><span id="tokens"></span><span id="cost"></span></div>
   <div class="tools">
     <button id="minus" aria-label="Zoom out" title="Zoom out (−)"><svg viewBox="0 0 20 20"><path d="M3 10h14"/></svg></button>
     <span id="zoom"></span>
@@ -139,13 +161,18 @@ dialog .content {max-height:calc(86vh - 42px)}
   </div>
   <div class="counts"><span><b id="crewCount">0</b> agents</span><span><b id="jobCount">0</b> processes</span></div>
 </header>
-<div id="settings" popover>Open in<div id="openIn"></div></div>
+<div id="settings" popover>
+  <button role="switch" aria-checked="false" id="alerts">Desktop alerts</button>
+  <button role="switch" aria-checked="false" id="chime">Chime</button>
+  Open in<div id="openIn"></div>
+</div>
 <main>
   <canvas id="world" aria-label="Station map. Drag to pan, wheel or plus and minus to zoom, 0 to fit, F to follow, Escape to stop."></canvas>
   <button id="mini" aria-label="Jump on minimap" title="Jump on minimap"><canvas id="radar" width="272" height="192"></canvas></button>
   <p id="quiet" hidden>Nothing running. Start Claude or Codex and it appears here.</p>
   <button id="stop" hidden aria-label="Stop following"></button>
 </main>
+<button id="activity"></button>
 <aside aria-label="Station monitors"></aside>
 <dialog aria-label="Expanded code"><div class="heading">CODE<button class="close" aria-label="Close expanded code"><svg viewBox="0 0 20 20"><path d="m4 4 12 12M4 16 16 4"/></svg></button></div></dialog>
 <script type="module" src="/station.js"></script>

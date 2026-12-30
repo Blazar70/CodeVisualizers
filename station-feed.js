@@ -134,7 +134,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       const data = frame(e);
       for (const res of clients) res.write(data);
     }
-    if (!['gone', 'session', 'limits', 'cost', 'ask'].includes(e.k)) {
+    if (!['gone', 'session', 'limits', 'cost', 'usage', 'ask'].includes(e.k)) {
       history.push(e);
       if (history.length > HISTORY) history.shift();
     }
@@ -154,6 +154,8 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     for (const s of sessions.values()) {
       heads.push(s.info);
       live.push(...s.agents.values(), ...s.jobs.values(), ...s.tools.values());
+      // A batch starts from zero. Send one delta for the full observed session.
+      if (s.usage) live.push(s.usage);
       if (s.cost) live.push(s.cost);
       if (s.end) live.push(s.end);
     }
@@ -182,6 +184,8 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       if (k === 'end') s.end = e;
       if (!ag && ['prompt', 'think', 'say', 'tool'].includes(k)) s.end = null;
       if (k === 'cost') s.cost = e;
+      if (k === 'usage') s.usage = { ...e, out: (s.usage?.out || 0) + e.out };
+      if (k === 'bg') e.ag = ag;
       if (k === 'bg') s.jobs.set(e.id, e);
       if (k === 'agent') s.agents.set(e.ag, e);
       publish(e);
