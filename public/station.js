@@ -2,6 +2,7 @@ import { W, H, rooms, links } from './station-map.js'
 import { Station, elapsed, name, needsUser, shouldAlert } from './station-state.js'
 import { renderer, paint } from './station-art.js'
 import { demo } from './station-demo.js'
+import { chatBlock } from './chat-size.js'
 
 const $ = id => document.getElementById(id)
 const world = new Station(), screen = $('world'), draw = renderer(screen)
@@ -62,7 +63,7 @@ compact.onchange=()=>Object.values(panels).forEach(p=>openPanel(p,!compact.match
 
 const owner = a => name(a)+' · '+a.session.project
 const tokens = n => (n || 0).toLocaleString('en-US')+' tokens'
-const cost = usd => '$'+(usd || 0).toFixed(2)
+const cost = usd => !usd ? 'Cost unknown' : usd<.005 ? '<$0.01' : '$'+usd.toFixed(2)
 for (const event of ['pointerleave','focusout']) panels.agents.body.addEventListener(event,()=>{lastSecond=-1})
 function agents(now) {
   const {body}=panels.agents
@@ -81,6 +82,9 @@ function agents(now) {
       node('span',meta,'sessionTitle')
       node('span',meta,'sub usage')
       node('span',data,'sub')
+      const chat=node('div',data,'chatRow')
+      node('i',node('div',chat,'chatTrack'))
+      node('span',chat)
       node('time',row)
       row.onclick=()=>track(a.id)
     }
@@ -89,15 +93,23 @@ function agents(now) {
     i++
     const [dot,data,time]=row.children
     dot.style.color=paint(a)
-    const s=a.session, [ident,meta,task]=data.children, [title,usage]=meta.children
+    const s=a.session, [ident,meta,task,chat]=data.children, [title,usage]=meta.children
+    const advice=a.ag==null && s.advice
+    chat.hidden=!advice
+    if (advice) {
+      chat.dataset.level=advice.level
+      chat.firstChild.firstChild.style.width=Math.min(100,advice.fill*100)+'%'
+      chat.lastChild.textContent=advice.text
+      chat.title=advice.title
+    }
     meta.hidden=a.ag!=null
     ident.textContent=owner(a)
     title.textContent=a.ag==null ? s.title || '' : ''
     task.textContent=(failed.has(a.id) && !a.ask?'Failed · ':'')+a.task
     task.classList.toggle('hot',a.ask || failed.has(a.id))
-    usage.textContent=a.ag==null ? tokens(s.out)+(s.tool==='claude'?' · '+cost(s.usd):'') : ''
+    usage.textContent=a.ag==null ? tokens(s.out)+(s.tool==='claude'?' · '+cost(s.usd):'')+(s.partial?' since opened':'') : ''
     time.textContent=elapsed(now-a.since)
-    row.title=[ident.textContent+' — '+task.textContent,title.textContent,usage.textContent,a.cmd].filter(Boolean).join('\n')
+    row.title=[ident.textContent+' — '+task.textContent,title.textContent,usage.textContent,advice?.title,a.cmd].filter(Boolean).join('\n')
     row.setAttribute('aria-pressed',a.id===follow)
   }
   for (const el of old.values()) el.remove()
@@ -156,6 +168,7 @@ function activity() {
   strip.classList.toggle('bad',!!item && (item.unseen || needsUser(item)))
   if (!item) strip.textContent='No activity'
   else if (item.unseen) strip.textContent=owner(item.agent)+' · Failed '+item.label
+  else if (!item.ask && item.ag==null && item.session.advice?.level===2) strip.textContent='🧹 '+item.session.advice.text+' · '+owner(item)
   else strip.textContent=owner(item)+' · '+(needsUser(item) ? item.task : item.action?.text || item.task)
   strip.onclick=()=>item.unseen ? selectProcess(item) : track(item.id)
 }
@@ -177,6 +190,8 @@ function showEdit(a) {
 function limits() {
   const {body}=panels.limits
   body.replaceChildren()
+  const s=world.chatSession(follow)
+  if (s) chatBlock(node('div',body,'chatBlock'),s.project || s.s,s.advice)
   for (const who of ['claude','codex']) {
     const limit=world.limits.get(who)
     const head=node('div',body,'foot',who==='claude'?'Claude':'Codex')
@@ -201,13 +216,17 @@ function update(now) {
   $('quiet').hidden=world.crew.size>0 || !ready
   $('crewCount').textContent=panels.agents.count.textContent=world.crew.size
   $('jobCount').textContent=world.processes.size
-  let out=0, usd=0
+  let out=0, usd=0, partial=false, partialCost=false
   for (const s of world.sessions.values()) {
     out+=s.out || 0
-    if (s.tool==='claude') usd+=s.usd || 0
+    partial ||= s.partial
+    if (s.tool==='claude') {
+      usd+=s.usd || 0
+      partialCost ||= s.partial
+    }
   }
-  $('tokens').textContent=tokens(out)
-  $('cost').textContent=cost(usd)+' · Claude only'
+  $('tokens').textContent=tokens(out)+(partial?' since opened':'')
+  $('cost').textContent=cost(usd)+(partialCost?' since opened':'')+' · Claude only'
   agents(now)
   processes(now)
   if (compact.matches) activity()
@@ -225,6 +244,7 @@ function clamp() {
 }
 function track(id) {
   follow=id
+  lastRevision=-1
   const a=world.crew.get(id)
   $('stop').hidden=!a
   $('follow').setAttribute('aria-pressed',!!a)

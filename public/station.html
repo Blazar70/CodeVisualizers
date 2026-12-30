@@ -55,7 +55,7 @@ section {display:flex;flex-direction:column;min-height:38px;flex:none}
 section.open {flex:1 1 0;min-height:120px}
 #agents.open {flex:1.95 1 0}
 #code.open {flex:1.4 1 0}
-#limits.open {flex:0 0 auto;min-height:auto}
+#limits.open {flex:0 0 auto;min-height:auto;max-height:43vh}
 .heading {flex:none;background:var(--bar);border-block:1px solid var(--line);color:var(--green);height:38px}
 .tab {flex:1;gap:9px;text-transform:uppercase;font-weight:bold;letter-spacing:1.3px;height:100%;padding:0 13px;text-align:left}
 .tab small {color:#afcec2;letter-spacing:0;font-size:12px}
@@ -74,6 +74,20 @@ section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!im
 .sessionMeta .usage {flex:0 0 auto;max-width:100%}
 .sessionTitle {color:#c9e8da;font-size:12px}
 .sessionTitle:empty {display:none}
+.chatRow,.chatBlock {--tone:var(--green);font-size:12px}
+[data-level="1"] {--tone:#ffda84}
+[data-level="2"] {--tone:#ff9d82}
+.chatRow {display:flex;align-items:center;gap:7px;color:var(--tone)}
+.chatRow .chatTrack {flex:1;min-width:22px;max-width:58px}
+.chatRow span,.sessionMeta .usage {white-space:normal}
+.chatTrack {height:5px;background:#263d39;border-radius:2px;overflow:hidden}
+.chatTrack i {display:block;height:100%;background:var(--tone)}
+.chatBlock {padding:8px 13px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:1fr auto;gap:4px 10px}
+.chatBlock h2 {margin:0;font:inherit;color:var(--green)}
+.chatProject {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:175px}
+.chatBlock .chatTrack,.chatBlock strong,.chatNote,.chatSize {grid-column:1/-1}
+.chatBlock strong {color:var(--tone)}
+.chatNote {color:var(--soft)}
 .row time {flex:none}
 .row .hot,.bad {color:#ffa18a}
 .row .good {color:var(--green)}
@@ -129,7 +143,7 @@ dialog .content {max-height:calc(86vh - 42px)}
   #radar {width:102px;height:72px}
   body:has(section.open) #mini {display:none}
   body:has(section.open) #stop {bottom:calc(46px + min(46vh,370px))}
-  #limits .content {height:auto;padding-block:8px}
+  #limits .content {height:auto;max-height:calc(100dvh - 154px);padding-block:8px}
 }
 @media(max-width:760px) {
   header {height:70px;padding-bottom:20px}

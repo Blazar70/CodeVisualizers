@@ -554,6 +554,13 @@ function robot(a,t,selected) {
   }
   box(x+5,head-10,1,5,light)
   box(x+4,head-11,3,2,main?'#ffffb5':k)
+  if (main && a.session.advice?.level===2) {
+    // A little straw broom beside the antenna.
+    line(x+12,head-5,x+19,head-15,ink,3)
+    line(x+13,head-5,x+20,head-15,'#f8d296',1)
+    for (let i=0;i<7;i++) line(x+13,head-6,x+7+i,head-2+round(i/2),i%2?amber:'#ffe795',2)
+    line(x+11,head-6,x+14,head-4,'#d95c42',2)
+  }
   if (!moving && !a.ask) {
     if (id==='forge') {
       line(x+9,b-3,x+12,head-3-pulse,amber,2)

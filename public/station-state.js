@@ -1,4 +1,6 @@
 import { rooms, links, route, vacancy, machines } from './station-map.js'
+import { ChatActivity, chatAdvice } from './chat-size.js'
+export { chatAdvice }
 
 const jobs = {
   read: ['archive','Reading','#67c7ff'], search: ['archive','Searching','#bb96ff'],
@@ -12,7 +14,7 @@ export const name = a => a.label || (a.ag==null ? (a.session.tool==='codex'?'Cod
 export const needsUser = a => a.ask || (a.waiting && !a.finished)
 export const shouldAlert = e => !e.r && (e.k==='ask' || (e.k==='end' && !e.finished))
 const failed = status => /error|fail|cancel|abort|kill|reject|timeout/i.test(status)
-const kinds = new Set('session agent agentdone prompt say think tool code result bg bgdone end ask gone usage cost limits'.split(' '))
+const kinds = new Set('session agent agentdone prompt say think tool code result bg bgdone end ask gone usage cost context limits'.split(' '))
 function stripSetup(command) {
   let text = command.trim()
   // Skip setup only at the start. Keep separators inside quoted paths and values.
@@ -81,7 +83,16 @@ export class Station {
     const agents = [...this.crew.values()].sort((a,b)=>(b.action?.t ?? 0)-(a.action?.t ?? 0) || (b.action?.order || 0)-(a.action?.order || 0))
     const ask = agents.find(a=>a.ask)
     if (ask) return ask
-    return this.failures[0] || agents.find(needsUser) || agents[0]
+    return this.failures[0] || agents.find(a=>a.ag==null && a.session.advice?.level===2) || agents.find(needsUser) || agents[0]
+  }
+  chatSession(follow) {
+    const followed = this.crew.get(follow)?.session
+    if (followed?.advice) return followed
+    let fullest
+    for (const s of this.sessions.values()) {
+      if (s.advice && (!fullest || s.advice.fill>fullest.advice.fill)) fullest=s
+    }
+    return fullest
   }
   record(a,t,text) {
     if (!a.action || t>=a.action.t) a.action={t,text,order:this.revision}
@@ -178,11 +189,15 @@ export class Station {
     if (!this.sessions.has(s)) {
       const taken = [...this.sessions.values()].map(v => v.pad)
       const pad = vacancy(rooms.core, taken.concat([...this.crew.values()].map(a=>a.target)))
-      this.sessions.set(s,{ s, pad, project: s, tool: 'claude', successes: new Map() })
+      this.sessions.set(s,{ s, pad, project: s, tool: 'claude', successes: new Map(), activity:new ChatActivity() })
       this.member(s,null,e)
     }
     const session = this.sessions.get(s)
-    if (e.k === 'session') { Object.assign(session,e); return }
+    if (e.k === 'session') Object.assign(session,e)
+    if (e.k === 'context' && ag==null) session.context=e
+    session.activity.ingest(e)
+    if (session.context) session.advice=chatAdvice(session.context, session.activity, session.tool)
+    if (e.k === 'session' || e.k === 'context') return
     if (e.k === 'usage') { session.out = (session.out || 0) + e.out; return }
     if (e.k === 'cost') { session.usd = e.usd; return }
     const procId = e.k.startsWith('bg') ? key(s,'bg',e.id) : key(s,'shell',ag??null,e.id)

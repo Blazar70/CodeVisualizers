@@ -1,10 +1,45 @@
 // Offline contract and movement checks. Run with node tools/station/test.mjs.
 import assert from 'node:assert/strict'
 import {rooms,fixtures,route,walkable,vacancy,machines} from '../../public/station-map.js'
-import {Station,needsUser,shouldAlert} from '../../public/station-state.js'
+import {Station,needsUser,shouldAlert,chatAdvice} from '../../public/station-state.js'
+import {ChatActivity} from '../../public/chat-size.js'
 import {demo} from '../../public/station-demo.js'
 
 let samples=0
+{
+  const activity=new ChatActivity()
+  const advice=(used,compacted=0,tool)=>chatAdvice({used,limit:100,compacted},activity,tool)
+  assert.equal(advice(74,1).text,'Working')
+  assert.equal(advice(75).text,'Clear when this finishes')
+  activity.ingest({k:'end'})
+  assert.deepEqual([39,40,74,75].map(n=>advice(n).text),
+    ['Keep going','Clear before a new task','Clear before a new task','Clear now'])
+  assert.equal(advice(12,3).text,'Clear before a new task')
+  assert.equal(advice(40,1).text,'Clear now')
+  assert.match(advice(40,2).title,/already summarized 2 times/)
+  assert.equal(advice(75,0,'codex').text,'Start a new chat now')
+  assert.equal(advice(42,0,'codex').text,'Start a new chat before a new task')
+  for (const [start,finish] of [['bg','bgdone'],['agent','agentdone'],['tool','result']]) {
+    activity.ingest({k:start,id:1,ag:'reviewer'})
+    activity.ingest({k:'end'})
+    assert.equal(advice(95,1).text,'Clear when this finishes')
+    assert.equal(advice(95,1,'codex').text,'Start a new chat when this finishes')
+    activity.ingest({k:finish,id:1,ag:'reviewer'})
+    assert.equal(advice(95).text,'Clear now')
+  }
+  const station=new Station()
+  const context={k:'context',s:'a',used:198000,limit:370000,learned:true,compacted:1,t:1}
+  assert.ok(!shouldAlert(context))
+  station.ingest({k:'batch',events:[context,{...context,s:'b',used:10000},{k:'end',s:'a',t:2},
+    {k:'bg',id:'run',s:'a',t:3}]})
+  assert.equal(station.chatSession().advice.text,'Working')
+  station.ingest({k:'bgdone',s:'a',id:'run',status:'completed',t:4})
+  assert.equal(station.chatSession().advice.size,'198k of about 370k')
+  assert.equal(station.chatSession().advice.text,'Clear now')
+  assert.equal(station.chatSession([...station.crew.keys()][1]).s,'b')
+  station.ingest({k:'ask',s:'b',t:5})
+  assert.equal(station.activity().session.s,'b')
+}
 function check(world) {
   const occupied=new Set()
   for (const a of world.crew.values()) {

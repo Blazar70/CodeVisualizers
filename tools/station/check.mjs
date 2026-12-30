@@ -26,7 +26,7 @@ function playwright() {
 const {chromium}=playwright()
 const server=createServer((req,res)=>{
   const name=new URL(req.url,'http://localhost').pathname.slice(1)
-  if (!/^station(?:-[a-z]+)?\.(html|js)$/.test(name) || !existsSync(join(root,name))) {
+  if (!(name==='chat-size.js' || /^station(?:-[a-z]+)?\.(html|js)$/.test(name)) || !existsSync(join(root,name))) {
     res.writeHead(404).end()
     return
   }
@@ -175,8 +175,12 @@ async function check(browser,width,height,mode) {
       assert.match(await page.locator('#totals').textContent(),/20,437 tokens.*\$1\.37.*Claude only/)
       assert.equal(await page.locator('#agentsBody .row').filter({hasText:'Build star-chart'}).locator('.usage').innerText(),'6,842 tokens · $0.83')
       assert.equal(await page.locator('#agentsBody .row').filter({hasText:'Build orbital-ui'}).locator('.usage').innerText(),'9,316 tokens')
+      assert.equal(await page.locator('#agentsBody .chatRow:visible').count(),3)
+      assert.equal(await page.locator('#agentsBody .row').filter({hasText:'Build telemetry'}).locator('.chatRow').innerText(),'Clear now')
+      assert.equal(await page.locator('#limitsBody .chatProject').textContent(),'orbital-ui')
       const helper=page.locator('#agentsBody .row').filter({hasText:'Indexer'})
       assert.equal(await helper.locator('.sessionMeta').isVisible(),false)
+      assert.equal(await helper.locator('.chatRow').isVisible(),false)
       assert.equal(await helper.locator('.data > :visible').count(),2)
       await page.locator('#agentsBody button').filter({hasText:'Build orbital-ui'}).click()
       await page.waitForFunction(()=>!document.getElementById('stop').hidden)

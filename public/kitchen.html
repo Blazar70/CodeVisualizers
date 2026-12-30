@@ -1607,10 +1607,11 @@ function s_orderUp() {
 }
 const s_queue = []; let s_nextAt = 0;
 function ingest(ev) {
+  if (ev.k === 'context') return; // The Tools tab handles chat size outside the animation queue.
   if (ev.k === 'limits') return s_renderLimits(ev);
   if (ev.k === 'batch') {
     s_resetAll();
-    for (const e of ev.events) { if (e.k !== 'bg' && e.k !== 'bgdone') s_track(e); s_quiet(e); }
+    for (const e of ev.events) { if (e.k === 'context') continue; if (e.k !== 'bg' && e.k !== 'bgdone') s_track(e); s_quiet(e); }
     if (!s_turnOpen && s_closed) { s_setStamp(s_closed); s_chefDone = true; }
     s_renderNotes(); s_renderStats(); return;
   }
@@ -1730,6 +1731,6 @@ function s_demo() {
 }
 
 </script>
-<script src="/extras.js"></script>
+<script type="module" src="/extras.js"></script>
 </body>
 </html>

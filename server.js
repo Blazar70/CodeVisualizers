@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const launcher = require('./launcher');
+const ChatContext = require('./chat-context');
 
 const PORT = +process.env.PORT || 4747;
 const ROOT = path.join(os.homedir(), '.claude', 'projects');
@@ -25,18 +26,19 @@ if (args.includes('--install-vscode')) {
 const clients = new Set();
 let history = [];
 let current = null; // { file, projDir, sessionId, mtime }
+let chat, context;
 const tails = new Map(); // file -> { offset, rem: Buffer }
 let msgOut = new Map(); // message id -> output tokens counted so far
 let msgUsd = new Map(); // message id -> estimated dollars counted so far
 let jobLabel = new Map(); // tool call id -> what it's called, so a background job can be named when it starts
 let spent = 0; // running total for this session, sent whole so the 8000-event history cap can't lose any of it
 
-// $ per million tokens, API list prices as of 2026-10: [input, output, cache read]
+// $ per million tokens, API list prices as of 2026-12: [input, output, cache read]
 // shortcut: Haiku 5.5's dearer rate past 100K, fast mode and web search fees are left out, add them if the estimate drifts from a real cost-state total
 const PRICES = {
-  'claude-fable-5-1': [10, 50, .25], 'claude-mythos-5-1': [10, 50, .25], 'claude-fable-5': [10, 50, 1],
-  'claude-opus-5-5': [4, 20, .2], 'claude-opus-5': [5, 25, .5], 'claude-opus-4-8': [5, 25, .5], 'claude-opus-4-7': [5, 25, .5], 'claude-opus-4-6': [5, 25, .5],
-  'claude-sonnet-5-5': [2, 10, .2], 'claude-sonnet-5': [2, 10, .2], 'claude-sonnet-4-6': [3, 15, .3],
+  'claude-fable-5-2': [8, 40, .2], 'claude-mythos-5-2': [8, 40, .2], 'claude-fable-5-1': [10, 50, .25], 'claude-mythos-5-1': [10, 50, .25], 'claude-fable-5': [10, 50, 1],
+  'claude-opus-5-6': [4, 20, .2], 'claude-opus-5-5': [4, 20, .2], 'claude-opus-5': [5, 25, .5], 'claude-opus-4-8': [5, 25, .5], 'claude-opus-4-7': [5, 25, .5], 'claude-opus-4-6': [5, 25, .5],
+  'claude-sonnet-5-6': [2, 10, .1], 'claude-sonnet-5-5': [2, 10, .1], 'claude-sonnet-5': [2, 10, .2], 'claude-sonnet-4-6': [3, 15, .3],
   'claude-haiku-5-5': [.1, .5, .01], 'claude-haiku-4-5': [1, 5, .1],
 };
 function usdOf(model, u) {
@@ -51,7 +53,7 @@ let cwd = '';
 let followed = null; // a session the user picked to watch; null follows the newest
 
 function send(ev) {
-  history.push(ev);
+  if (ev.k !== 'context') history.push(ev);
   if (history.length > 8000) history.splice(0, 2000);
   const s = `data: ${JSON.stringify(ev)}\n\n`;
   for (const c of clients) c.write(s);
@@ -103,7 +105,7 @@ function jobsDone(text) {
 }
 console.assert(jobsDone('<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>\n</task-notification>')[0].status === 'failed' && !jobsDone('<task-notification><task-id>b1</task-id><event>x</event></task-notification>').length && !jobsDone('hello').length, 'jobsDone');
 
-function parse(line, agentFromFile) {
+function parse(line, agentFromFile, liveChat) {
   if (line.length < 2 || line.slice(0, 40).includes('"type":"api-request')) return [];
   let o;
   try { o = JSON.parse(line); } catch { return []; }
@@ -154,6 +156,7 @@ function parse(line, agentFromFile) {
     }
   }
   const ts = o.timestamp ? Date.parse(o.timestamp) : Date.now();
+  if (!agentFromFile) liveChat?.read(o, Number.isFinite(ts) ? ts : Date.now());
   for (const e of out) { if (ag) e.ag = ag; e.t = ts; }
   return out;
 }
@@ -174,8 +177,13 @@ function readNew(file, replay, agentId) {
   if (nl < 0) { st.rem = all; return; }
   st.rem = all.subarray(nl + 1);
   for (const line of all.subarray(0, nl).toString('utf8').split('\n')) {
-    for (const ev of parse(line.trim(), agentId)) { if (replay) ev.r = 1; send(ev); }
+    for (const ev of parse(line.trim(), agentId, chat)) { if (replay) ev.r = 1; send(ev); }
   }
+}
+
+function sendContext() {
+  const next = chat.event(current.sessionId);
+  if (next && next !== context) send(context = next);
 }
 
 function subagentFiles(s) {
@@ -209,6 +217,8 @@ function listSessions() {
 
 function switchTo(s) {
   current = s;
+  chat = new ChatContext();
+  context = null;
   history = [];
   tails.clear();
   msgOut = new Map();
@@ -219,6 +229,7 @@ function switchTo(s) {
   send({ k: 'reset', session: s.sessionId, t: Date.now() });
   readNew(s.file, true);
   for (const a of subagentFiles(s)) readNew(a.file, true, a.agentId);
+  sendContext();
   send({ k: 'live', t: Date.now() });
   console.log(`[ironworks] following session ${s.sessionId} (${path.basename(s.projDir)})`);
 }
@@ -239,6 +250,7 @@ function tick() {
   if (!current) return;
   readNew(current.file, false);
   for (const a of subagentFiles(current)) readNew(a.file, false, a.agentId);
+  sendContext();
 }
 
 // Plan usage: Claude Code caches it in ~/.claude.json (undocumented field, so every read is guarded).
@@ -401,7 +413,7 @@ const server = http.createServer((req, res) => {
   }
   if (req.url.startsWith('/events')) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-    res.write(`data: ${JSON.stringify({ k: 'batch', events: history })}\n\n`);
+    res.write(`data: ${JSON.stringify({ k: 'batch', events: context ? [...history, context] : history })}\n\n`);
     if (limits) res.write(`data: ${JSON.stringify(limits)}\n\n`);
     clients.add(res);
     const ka = setInterval(() => res.write(': ka\n\n'), 15000);
@@ -413,7 +425,7 @@ const server = http.createServer((req, res) => {
     return fs.createReadStream(path.join(__dirname, 'public', 'favicon.ico')).pipe(res);
   }
   if (req.url.startsWith('/api/')) return api(req, res);
-  if (route === '/extras.js' || route === '/open-in.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }); return fs.createReadStream(path.join(__dirname, 'public', route.slice(1))).pipe(res); }
+  if (route === '/extras.js' || route === '/open-in.js' || route === '/chat-size.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }); return fs.createReadStream(path.join(__dirname, 'public', route.slice(1))).pipe(res); }
   if (/^\/(crew|office|render|city|nav)\.js$/.test(req.url)) { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' }); return fs.createReadStream(path.join(__dirname, 'public', req.url)).pipe(res); } // Ironworks' robots and furniture
   if (req.url === '/casebook') { if (!LOCAL_HOST.test(req.headers.host || '')) { res.writeHead(403); return res.end(); } res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return fs.createReadStream(path.join(__dirname, 'public', 'casebook.html')).pipe(res); }
   if (req.url.startsWith('/models/')) { // only plain file names from public/models, never a path

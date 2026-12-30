@@ -1584,13 +1584,14 @@ setInterval(() => lastLimits && renderLimits(lastLimits), 15000);
 const queue = [];
 let nextAt = 0;
 function ingest(ev) {
+  if (ev.k === 'context') return; // The Tools tab handles chat size outside the animation queue.
   if (ev.k === 'limits') return renderLimits(ev);
   if (ev.k === 'ask') return askStart(ev);
   if (askOn && !ev.ag && /^(tool|result|prompt|end|reset|batch)$/.test(ev.k)) askClear(); // answered: something moved on
   if (ev.k === 'batch' || ev.k === 'reset') { reqs.length = 0; for (const e of ev.events || []) boardTrack(e); boardDraw(); } else boardTrack(ev);
   if (ev.k === 'batch') {
     resetAll();
-    for (const e of ev.events) { if (e.k !== 'bg' && e.k !== 'bgdone') track(e); handleQuiet(e); }
+    for (const e of ev.events) { if (e.k === 'context') continue; if (e.k !== 'bg' && e.k !== 'bgdone') track(e); handleQuiet(e); }
     renderFeed(); renderStats(); return;
   }
   if (ev.k === 'reset') { queue.length = 0; return resetAll(ev); }
@@ -2230,6 +2231,6 @@ if (new URLSearchParams(location.search).has('demo')) {
   es.onerror = () => $('#dot').classList.remove('on');
 }
 </script>
-<script src="/extras.js"></script>
+<script type="module" src="/extras.js"></script>
 </body>
 </html>

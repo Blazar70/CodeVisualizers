@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
-import { once } from 'node:events';
+import { once, EventEmitter } from 'node:events';
+import stationFeed from '../../station-feed.js';
+import { Station } from '../../public/station-state.js';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -31,7 +33,7 @@ async function fixture(t) {
   });
   // Run a private copy so page route tests need no files from the Station UI.
   fs.mkdirSync(path.join(root, 'tools/vscode'), { recursive: true });
-  for (const file of ['server.js', 'station-feed.js', 'launcher.js', 'tools/vscode/package.json', 'tools/vscode/extension.js']) {
+  for (const file of ['server.js', 'station-feed.js', 'chat-context.js', 'launcher.js', 'tools/vscode/package.json', 'tools/vscode/extension.js']) {
     fs.copyFileSync(new URL('../../' + file, import.meta.url), path.join(root, file));
   }
   const claude = path.join(root, '.claude/projects/mill');
@@ -55,8 +57,8 @@ async function fixture(t) {
     }
     assert.fail('test server did not start');
   }
-  async function connect() {
-    const res = await fetch(base + '/events/station', { signal: AbortSignal.timeout(12000) });
+  async function connect(route = '/events/station') {
+    const res = await fetch(base + route, { signal: AbortSignal.timeout(12000) });
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type'), /text\/event-stream/);
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -79,6 +81,176 @@ async function fixture(t) {
   }
   return { root, claude, codex, base, start, connect };
 }
+
+test('a frozen prefix, split message and live growth count once, including after reconnect', { timeout: 8000 }, async t => {
+  const { root, claude } = await fixture(t);
+  const main = path.join(claude, 'long.jsonl');
+  const usage = (id, output_tokens) => assistant([], { id, usage: { output_tokens } });
+  const tail = usage('split', 12);
+  const crossing = usage('boundary', 3);
+  fs.writeFileSync(main, usage('first', 7) + usage('split', 9) + crossing +
+    'x'.repeat(2 ** 21 - tail.length - 1 - Math.floor(crossing.length / 2)) + '\n' + tail);
+  t.mock.method(os, 'homedir', () => root);
+  const open = fs.createReadStream;
+  const gate = Promise.withResolvers();
+  let reads = 0;
+  t.mock.method(fs, 'createReadStream', (file, opts) => {
+    reads++;
+    const stream = open(file, opts);
+    const chunks = stream[Symbol.asyncIterator]();
+    stream[Symbol.asyncIterator] = async function* () { await gate.promise; yield* chunks; };
+    return stream;
+  });
+  const feed = stationFeed({ clip: x => x, jobsDone: () => [], usdOf: (_, u) => u.output_tokens / 100 });
+  const world = new Station(), state = () => world.sessions.get('long');
+  const connect = () => {
+    const res = new EventEmitter();
+    res.writeHead = () => {};
+    res.write = data => { world.ingest(JSON.parse(data.slice(6))); res.emit('update'); };
+    t.after(() => res.emit('close'));
+    feed.connect({}, res);
+    return res;
+  };
+  const res = connect();
+  assert.equal(state().partial, true);
+  assert.equal(state().out, 12);
+  fs.appendFileSync(main, usage('split', 15) + usage('live', 5));
+  while (state().out !== 20) await once(res, 'update');
+  gate.resolve();
+  while (state().partial) await once(res, 'update');
+  for (let i = 0; i < 2; i++) {
+    assert.equal(state().out, 30);
+    assert.ok(Math.abs(state().usd - .30) < 1e-8);
+    assert.equal(state().partial, false);
+    if (!i) connect();
+  }
+  assert.equal(reads, 1);
+});
+
+test('a Codex total before the tail is recovered and later counts are cumulative', async t => {
+  const { codex, start, connect } = await fixture(t);
+  const file = path.join(codex, 'long.jsonl');
+  const usage = output_tokens => event('token_count', { info: { total_token_usage: { output_tokens } } });
+  fs.writeFileSync(file, usage(7) + usage(21) + 'x'.repeat(2 ** 21) + '\n');
+  await start();
+  const { events, next } = await connect();
+  assert.ok(events.some(e => e.k === 'session' && e.partial));
+  assert.equal((await next()).out, 21);
+  assert.equal((await next()).partial, false);
+  fs.appendFileSync(file, usage(24));
+  assert.equal((await next()).out, 3);
+  assert.equal((await connect()).events.find(e => e.k === 'usage').out, 24);
+});
+
+test('a failed prefix stays partial and the next queued file still completes', { timeout: 8000 }, async t => {
+  const { root, claude } = await fixture(t);
+  const padding = 'x'.repeat(2 ** 21) + '\n';
+  const usage = assistant([], {id:'m',usage:{output_tokens:8}});
+  const good = path.join(claude,'good.jsonl');
+  fs.writeFileSync(good, usage + padding + line({type:'cost-state',totalCostUSD:2}));
+  const earlier = new Date(Date.now()-5000);
+  fs.utimesSync(good, earlier, earlier);
+  fs.writeFileSync(path.join(claude,'bad.jsonl'),padding + usage);
+  t.mock.method(os,'homedir',()=>root);
+  const open = fs.createReadStream;
+  const order = [];
+  t.mock.method(fs,'createReadStream',(file,opts)=>{
+    order.push(path.basename(file));
+    if (file !== good) throw new Error('unreadable');
+    return open(file,opts);
+  });
+  const feed = stationFeed({clip:x=>x,jobsDone:()=>[],usdOf:()=>1});
+  const world = new Station(), res = new EventEmitter();
+  res.writeHead = () => {};
+  res.write = data => { world.ingest(JSON.parse(data.slice(6))); res.emit('update'); };
+  t.after(()=>res.emit('close'));
+  feed.connect({},res);
+  while (world.sessions.get('good').partial) await once(res,'update');
+  assert.deepEqual(order,['bad.jsonl','good.jsonl']);
+  assert.equal(world.sessions.get('bad').partial,true);
+  assert.equal(world.sessions.get('bad').out,8);
+  assert.equal(world.sessions.get('good').out,8);
+  assert.equal(world.sessions.get('good').usd,2);
+});
+
+const inputs = (input_tokens, model = 'claude-opus-5-5') => assistant([], { model,
+  usage: { input_tokens, cache_read_input_tokens: 24, cache_creation_input_tokens: 12 } });
+const summary = (trigger, preTokens, postTokens) => line({ type: 'system', compactMetadata: { trigger, preTokens, postTokens } });
+const contexts = events => events.filter(e => e.k === 'context').sort((a,b) => a.s.localeCompare(b.s));
+
+test('main chat uses the latest input, learns from auto summaries and pins one value per session', async t => {
+  const { claude, start, connect } = await fixture(t);
+  const file = id => path.join(claude, id + '.jsonl');
+  fs.writeFileSync(file('a'), inputs(130000) + inputs(63000) +
+    inputs(19, '<synthetic>') + assistant([], { usage: { input_tokens: 0 } }) +
+    line({ ...JSON.parse(inputs(500000)), isSidechain: true, agentId:'side' }));
+  fs.writeFileSync(file('b'), inputs(170000));
+  fs.writeFileSync(file('c'), inputs(500000, 'another-model'));
+  await start();
+  const { events, next } = await connect();
+  const values = events => contexts(events).map(e => [e.s, e.used, e.limit, e.learned, e.compacted]);
+  assert.deepEqual(values(events), [
+    ['a',63036,160000,false,0], ['b',170036,370000,false,0], ['c',500036,800000,false,0]
+  ]);
+  fs.appendFileSync(file('b'), summary('auto', 344000, 15000));
+  const updates = [await next(),await next()];
+  assert.deepEqual(values(updates), [['a',63036,344000,true,0], ['b',15000,344000,true,1]]);
+  fs.appendFileSync(file('a'), summary('manual', 115000, 20000));
+  assert.deepEqual(values([await next()]), [['a',20000,344000,true,1]]);
+  fs.appendFileSync(file('a'), summary('auto', 329000, 55000));
+  assert.deepEqual(values([await next()]), [['a',55000,329000,true,2]]);
+  assert.deepEqual(values((await connect()).events), [
+    ['a',55000,329000,true,2], ['b',15000,344000,true,1], ['c',500036,800000,false,0]
+  ]);
+});
+
+test('a summary before the tail adjusts the limit without replacing newer usage', async t => {
+  const { claude, start, connect } = await fixture(t);
+  fs.writeFileSync(path.join(claude,'large.jsonl'), inputs(160000) + summary('auto', 164000, 4000) +
+    'x'.repeat(2 ** 21) + '\n' + inputs(79000));
+  await start();
+  const client = await connect();
+  let e;
+  do { e = await client.next(); } while (e.k !== 'context');
+  assert.deepEqual([e.used,e.limit,e.compacted,e.learned], [79036,164000,1,true]);
+  assert.deepEqual(contexts((await connect()).events), [e]);
+});
+
+test('Codex reports its last input and actual window, excluding exec and helper runs', async t => {
+  const { codex, start, connect } = await fixture(t);
+  for (const [id,source,input_tokens] of [['parent','cli',93211], ['exec','exec',200], ['child',{subagent:'review'},77]]) {
+    fs.writeFileSync(path.join(codex, id+'.jsonl'), line({ type:'session_meta', payload:{id,source,session_id:'parent'} }) +
+      event('token_count',{ info:{total_token_usage:{input_tokens:888888}, last_token_usage:{input_tokens}, model_context_window:258400} }));
+  }
+  await start();
+  const out = contexts((await connect()).events);
+  assert.deepEqual(out.map(e => [e.s,e.used,e.limit,e.learned,e.compacted]), [['parent',93211,258400,true,0]]);
+});
+
+test('the worlds switch live context on follow and reconnect to the selected chat', async t => {
+  const { claude, base, start, connect } = await fixture(t);
+  const one = path.join(claude,'one.jsonl'), two = path.join(claude,'two.jsonl');
+  fs.writeFileSync(two, inputs(55000));
+  fs.utimesSync(two, new Date(0), new Date(0));
+  fs.writeFileSync(one, inputs(99999) + summary('auto', 181000, 7000));
+  await start();
+  const { events, next } = await connect('/events');
+  assert.deepEqual(contexts(events).map(e => [e.s,e.used,e.compacted]), [['one',7000,1]]);
+  const follow = await fetch(base+'/api/follow', { method:'POST', body:JSON.stringify({id:'two'}) });
+  assert.equal(follow.status,200);
+  async function nextContext() {
+    let e;
+    do { e = await next(); } while (e.k!=='context');
+    return e;
+  }
+  const switched = await nextContext();
+  assert.deepEqual([switched.s,switched.used,switched.limit,switched.learned,switched.compacted], ['two',55036,181000,true,0]);
+  fs.appendFileSync(two,inputs(70000));
+  const live = await nextContext();
+  assert.equal(live.used,70036);
+  assert.deepEqual(contexts((await connect('/events')).events), [live]);
+  assert.deepEqual(contexts(await (await fetch(base+'/api/replay?id=two')).json()), []);
+});
 
 test('opening preference keeps unknown keys, rejects foreign writes and only returns the choice', async t => {
   const { root, base, start } = await fixture(t);

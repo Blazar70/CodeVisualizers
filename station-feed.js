@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const ChatContext = require('./chat-context');
 
 const QUIET = 15 * 60_000, MAX = 24, HISTORY = 1500, WINDOW = 2 * 1024 * 1024;
 const str = x => typeof x === 'string' ? x : '';
@@ -45,6 +46,7 @@ function readTail(f, cursor, visit) {
     if (cursor.offset == null) {
       cursor.offset = Math.max(0, f.size - WINDOW);
       cursor.skip = cursor.offset > 0;
+      cursor.prefix = cursor.offset;
       // Even when the tail starts mid-run, the first record identifies exec and subagents.
       if (cursor.skip && f.tool === 'codex') {
         const head = Buffer.allocUnsafe(WINDOW);
@@ -61,12 +63,14 @@ function readTail(f, cursor, visit) {
     while (cursor.offset < f.size) {
       const buf = Buffer.allocUnsafe(Math.min(WINDOW, f.size - cursor.offset));
       const n = fs.readSync(fd, buf, 0, buf.length, cursor.offset);
-      if (!n) break;
+      if (!n) { cursor.failed = true; break; }
       cursor.offset += n;
       const chunk = buf.subarray(0, n);
       const data = cursor.rem?.length ? Buffer.concat([cursor.rem, chunk]) : chunk;
       let start = 0, end;
       while ((end = data.indexOf(10, start)) >= 0) {
+        // The scan owns the entire first, possibly split record.
+        if (cursor.skip && cursor.prefix) cursor.prefix = cursor.offset - data.length + end + 1;
         if (!cursor.skip && end > start) {
           try {
             const line = data.toString('utf8', start, end);
@@ -79,7 +83,32 @@ function readTail(f, cursor, visit) {
       if (data.length - start > WINDOW) cursor.skip = true;
       cursor.rem = cursor.skip ? null : Buffer.from(data.subarray(start));
     }
-  } catch {} finally { if (fd != null) fs.closeSync(fd); }
+  } catch { cursor.failed = true; } finally { if (fd != null) fs.closeSync(fd); }
+}
+
+// Freeze the range before starting. Appends belong exclusively to readTail.
+async function readPrefix(file, end, visit) {
+  const stream = fs.createReadStream(file, { end: end - 1, highWaterMark: 64 * 1024, encoding: 'utf8' });
+  let rem = '', skipping = false;
+  for await (const chunk of stream) {
+    const lines = chunk.split('\n');
+    if (skipping && lines.length === 1) continue;
+    lines[0] = skipping ? '' : rem + lines[0];
+    rem = lines.pop();
+    // Discard oversized non-usage lines (images, tool output) as they pass.
+    // shortcut: usage records above 4 MiB leave totals partial. Use a streaming
+    // JSON parser if individual assistant records routinely grow that large.
+    skipping = rem.length > WINDOW && !/"(?:assistant|cost-state|event_msg|system)"/.test(rem.slice(0, 4096));
+    if (skipping) rem = '';
+    if (rem.length > 2 * WINDOW) throw new Error('Oversized usage record');
+    for (const line of lines) {
+      if (!line.trimStart().startsWith('{') || line.slice(0, 40).includes('"type":"api-request')) continue;
+      let record;
+      try { record = JSON.parse(line); } catch { continue; }
+      visit(record);
+    }
+  }
+  if (stream.bytesRead !== end) throw new Error('Short transcript read');
 }
 
 function editLines(change) {
@@ -127,14 +156,14 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
   const claudeRoot = path.join(os.homedir(), '.claude', 'projects');
   const codexRoot = path.join(os.homedir(), '.codex', 'sessions');
   const short = (x, n = 120) => clip(safe(x), n);
-  let history = [], timer;
+  let history = [], timer, scans = Promise.resolve();
 
   function publish(e) {
     if (clients.size) {
       const data = frame(e);
       for (const res of clients) res.write(data);
     }
-    if (!['gone', 'session', 'limits', 'cost', 'usage', 'ask'].includes(e.k)) {
+    if (!['gone', 'session', 'limits', 'cost', 'usage', 'context', 'ask'].includes(e.k)) {
       history.push(e);
       if (history.length > HISTORY) history.shift();
     }
@@ -157,6 +186,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       // A batch starts from zero. Send one delta for the full observed session.
       if (s.usage) live.push(s.usage);
       if (s.cost) live.push(s.cost);
+      if (s.context) live.push(s.context);
       if (s.end) live.push(s.end);
     }
     const pinned = new Set(live);
@@ -169,7 +199,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
   function session(id, tool, mtime) {
     const s = {
       id, mtime, cwd: '', tools: new Map(), agents: new Map(), jobs: new Map(),
-      messages: new Map(), spent: 0, runs: new Map(),
+      messages: new Map(), spent: 0, priced: 0, out: 0, runs: new Map(), pending: 0, chat: new ChatContext(),
       info: { k: 'session', s: id, tool, project: '', title: '', model: '', t: mtime }
     };
     sessions.set(id, s);
@@ -177,14 +207,99 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     return s;
   }
 
+  // The tail, background reader and live poll all advance the same high-water
+  // marks. A repeated message contributes only the increase, in any order.
+  function account(s, o, ag, prefix) {
+    if (s.info.tool === 'codex') {
+      if (o.type !== 'event_msg' || o.payload?.type !== 'token_count') return;
+      const total = o.payload.info?.total_token_usage?.output_tokens;
+      if (!Number.isFinite(total) || total < 0) return;
+      const run = runFor(s, ag);
+      s.out += Math.max(0, total - (run.out || 0));
+      run.out = Math.max(total, run.out || 0);
+      return;
+    }
+    if (!ag && o.type === 'cost-state' && Number.isFinite(o.totalCostUSD)) {
+      if (prefix) prefix.extra = Math.max(prefix.extra, o.totalCostUSD - prefix.priced);
+      else {
+        s.spent = Math.max(s.spent, o.totalCostUSD);
+        s.checkpoint = true;
+      }
+    }
+    const m = o.message;
+    if (o.type !== 'assistant' || !str(m?.id) || !m.usage) return;
+    const prev = s.messages.get(m.id) || { out: 0, usd: 0 };
+    const out = m.usage.output_tokens, usd = usdOf(m.model, m.usage);
+    if (prefix && Number.isFinite(usd) && usd > (prev.before || 0)) {
+      prefix.priced += usd - (prev.before || 0);
+      prev.before = usd;
+    }
+    if (Number.isFinite(out) && out > prev.out) {
+      s.out += out - prev.out;
+      prev.out = out;
+    }
+    if (Number.isFinite(usd) && usd > prev.usd) {
+      const delta = usd - prev.usd;
+      s.priced += delta;
+      // A total in the tail already includes the older messages.
+      s.spent = Math.max(s.priced, s.spent + (prefix && s.checkpoint ? 0 : delta));
+      prev.usd = usd;
+    }
+    s.messages.set(m.id, prev);
+  }
+  function runFor(s, ag) {
+    if (!s.runs.has(ag)) s.runs.set(ag, { calls: new Map() });
+    return s.runs.get(ag);
+  }
+  function totals(s, t, replay) {
+    const base = { s: s.id, t, ...(replay ? { r: 1 } : {}) };
+    const out = s.out - (s.usage?.out || 0);
+    if (out) {
+      s.usage = { ...base, k: 'usage', out: s.out };
+      publish({ ...s.usage, out });
+    }
+    if (s.spent > (s.cost?.usd || 0)) publish(s.cost = { ...base, k: 'cost', usd: s.spent });
+  }
+  function partial(s, value) {
+    if (!!s.info.partial !== value) publish(s.info = { ...s.info, partial: value });
+  }
+  function contexts() {
+    for (const s of sessions.values()) {
+      if (s.exec) continue;
+      const event = s.chat.event(s.id);
+      if (event && event !== s.context) publish(s.context = event);
+    }
+  }
+  function scan(s, file, end, ag) {
+    const known = s.info.tool === 'codex' && s.runs.get(ag)?.out != null;
+    if (known && (ag || s.exec || s.chat.used)) return;
+    if (!known) { s.pending++; partial(s, true); }
+    scans = scans.then(async () => {
+      if (sessions.get(s.id) !== s) return;
+      const prefix = { priced: 0, extra: 0 };
+      const older = new ChatContext();
+      try {
+        await readPrefix(file, end, o => {
+          account(s, o, ag, prefix);
+          if (!ag && !s.exec) older.read(o, typeof o.timestamp === 'number' ? o.timestamp : Date.parse(o.timestamp) || 0);
+        });
+        if (!s.checkpoint) s.spent += prefix.extra;
+        s.chat.prepend(older);
+      } catch { if (!known) s.failed = true; }
+      if (sessions.get(s.id) !== s) return;
+      totals(s, Date.now(), true);
+      if (!known && !--s.pending && !s.failed) partial(s, false);
+      contexts();
+    });
+  }
+
   function handle(s, o, ag, t, replay) {
+    if (!ag && !s.exec) s.chat.read(o, t);
     const send = (k, fields) => {
       const e = { k, s: s.id, t, ...fields };
       if (replay) e.r = 1;
       if (k === 'end') s.end = e;
       if (!ag && ['prompt', 'think', 'say', 'tool'].includes(k)) s.end = null;
-      if (k === 'cost') s.cost = e;
-      if (k === 'usage') s.usage = { ...e, out: (s.usage?.out || 0) + e.out };
       if (k === 'bg') e.ag = ag;
       if (k === 'bg') s.jobs.set(e.id, e);
       if (k === 'agent') s.agents.set(e.ag, e);
@@ -195,7 +310,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       if (str(cwd)) s.cwd = cwd;
       const prev = s.info;
       const next = { project: mask(project(s.cwd)), title: short(title, 140) || prev.title, model: short(model, 80) || prev.model };
-      if (Object.keys(next).some(k => next[k] !== prev[k])) s.info = send('session', { tool: prev.tool, ...next });
+      if (Object.keys(next).some(k => next[k] !== prev[k])) s.info = send('session', { tool: prev.tool, partial: prev.partial, ...next });
     }
     function agent(id, label) {
       const old = s.agents.get(id);
@@ -252,27 +367,10 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     if (s.info.tool === 'claude') {
       const m = o.message || {}, content = m.content;
       if (!ag) info(o.cwd, o.aiTitle || o.customTitle, o.type === 'assistant' ? m.model : null);
-      // Claude's own total also covers models missing from the price table.
-      if (!ag && o.type === 'cost-state' && Number.isFinite(o.totalCostUSD) && o.totalCostUSD > s.spent) {
-        s.spent = o.totalCostUSD;
-        send('cost', { usd: s.spent });
-      }
+      account(s, o, ag);
+      totals(s, t, replay);
       if (ag && (o.type === 'assistant' || o.type === 'user')) agent(ag);
       if (o.type === 'assistant') {
-        if (str(m.id) && m.usage) {
-          const prev = s.messages.get(m.id) || { out: 0, usd: 0 };
-          const out = m.usage.output_tokens, usd = usdOf(m.model, m.usage);
-          if (Number.isFinite(out) && out > prev.out) {
-            send('usage', { out: out - prev.out });
-            prev.out = out;
-          }
-          if (Number.isFinite(usd) && usd > prev.usd) {
-            s.spent += usd - prev.usd;
-            send('cost', { usd: s.spent });
-            prev.usd = usd;
-          }
-          s.messages.set(m.id, prev);
-        }
         for (const b of array(content)) {
           if (b?.type === 'thinking') send('think', { ag });
           if (b?.type === 'text' && str(b.text).trim()) send('say', { ag, text: short(b.text).replace(/[*_\x60#>|]+/g, '') });
@@ -330,9 +428,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       }
       return;
     }
-    if (!s.runs.has(ag)) s.runs.set(ag, { calls: new Map(), out: 0 });
-    const run = s.runs.get(ag);
-    const calls = run.calls;
+    const calls = runFor(s, ag).calls;
     if (o.type === 'response_item') {
       const id = str(b.call_id) || str(b.id);
       if (!id) return;
@@ -386,11 +482,8 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       finishTurn(type === 'task_complete' ? 'completed' : 'aborted');
     }
     if (type === 'token_count') {
-      const total = b.info?.total_token_usage?.output_tokens;
-      if (Number.isFinite(total) && total > run.out) {
-        send('usage', { out: total - run.out });
-        run.out = total;
-      }
+      account(s, o, ag);
+      totals(s, t, replay);
       const window = w => Number.isFinite(w?.used_percent) ? {
         used: w.used_percent, resets: Number.isFinite(w.resets_at) ? w.resets_at : str(w.resets_at) || null
       } : null;
@@ -448,7 +541,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     const all = [];
     discover(claudeRoot, 1, 'claude', all);
     discover(codexRoot, 3, 'codex', all);
-    const active = new Set(), rows = [];
+    const active = new Set(), rows = [], prefixes = [];
     function collect(f, owner, agentId) {
       let cursor = cursors.get(f.file);
       if (!cursor) {
@@ -473,6 +566,11 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       });
       const id = cursor.id;
       const s = sessions.get(id) || session(id, f.tool, f.mtime);
+      if (cursor.failed) { s.failed = true; partial(s, true); }
+      if (cursor.prefix) {
+        prefixes.push([s, f.file, cursor.skip ? cursor.offset : cursor.prefix, cursor.ag]);
+        cursor.prefix = 0;
+      }
       s.mtime = active.has(id) ? Math.max(s.mtime, f.mtime) : f.mtime;
       active.add(id);
       for (const record of records) rows.push({ s, ...record });
@@ -493,9 +591,12 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     for (const { s, o, ag, t, replay } of rows) {
       try { handle(s, o, ag, t, replay); } catch {} // a bad field must not stall other sessions
     }
+    for (const args of prefixes) scan(...args);
+    contexts();
     for (const [id, s] of sessions) {
       if (active.has(id) && (s.mtime >= cutoff || s.tools.size || s.jobs.size || s.agents.size)) continue;
       sessions.delete(id);
+      for (const [file, cursor] of cursors) if (cursor.id === id) cursors.delete(file);
       history = history.filter(e => e.s !== id);
       publish({ k: 'gone', s: id, t: Date.now() });
     }

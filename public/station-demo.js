@@ -16,8 +16,12 @@ export function demo(mode, seed, send, now = Date.now()) {
     people.push({s,ag:null})
   }
   const roles = ['Indexer','Test runner','Research','Reviewer','Compiler','Scout','Formatter','Lint','Docs']
+  const size = (used,limit=160000,learned=false,compacted=0) => ({used,limit,learned,compacted})
+  add('context','a',size(59000))
+  add('context','b',size(218000,258000,true))
+  add('context','c',size(198000,370000,true,1))
   for (let i=0; i<(busy?9:3); i++) {
-    const who = {s:'abc'[i%3],ag:'worker-'+i}
+    const who = {s:busy?'abc'[i%3]:'aba'[i],ag:'worker-'+i}
     people.push(who)
     add('agent',who.s,{...who,label:roles[i]},150-i)
   }
@@ -43,7 +47,7 @@ export function demo(mode, seed, send, now = Date.now()) {
   add('end','c',{},43)
   add('tool','a',{...people[3],cat:'search',id:'src',label:'star catalog'},19)
   add('tool','b',{...people[4],cat:'shell',id:'test',cmd:'npm test'},12)
-  add('tool','c',{...people[5],cat:'web',id:'docs',label:'API docs'},23)
+  add('tool',people[5].s,{...people[5],cat:'web',id:'docs',label:'API docs'},23)
   for (let i=6;i<people.length;i++) add('tool',people[i].s,{...people[i],cat:['read','edit','agent'][i%3],id:'x'+i,file:'src/map.ts'},18)
   send({k:'batch',events})
   let n = 0
@@ -51,6 +55,7 @@ export function demo(mode, seed, send, now = Date.now()) {
   return () => {
     const t = now + (++n)*3200
     const emit = (k,who,fields) => send({k,...who,...fields,t})
+    if (!busy && n%4===0) emit('context',people[2],[size(142000),size(36000),size(91000)][n/4%3])
     switch (n%12) {
       case 1: emit('tool',people[3],{id:n,cat:'read',file:pick(files)}); break
       case 2: emit('result',people[4],{id:'test',err:true}); break

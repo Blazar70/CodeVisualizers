@@ -33,6 +33,8 @@ The cosy version, drawn as a side-on pixel-art cutaway. Your prompt prints as an
 - **A live feed** of every tool call, colour-coded by kind (read, edit, shell, search, web, subagent, MCP).
 - **Session stats:** output tokens, tool calls, files touched, edits and an estimated cost from list prices.
 - **Plan limits:** your 5-hour and weekly usage, with the time each one resets.
+- **Chat size** on the Tools tab and in Station’s Limits panel suggests when to run `/clear` or start a new Codex chat.
+  Save open work to your notes first. The old chat stays available with `/resume`.
 - **"Waiting for you":** a cue when Claude has stopped and needs your input or approval (see [Permission prompts](#permission-prompts)).
 - **Cameras** (Ironworks and Grimm): `1` orbit, `2` follow, `3` CCTV, `4` free.
 - **The Casebook** (`/casebook`): your recent sessions across all projects, with time, cost, tools, edits and failures per prompt.
