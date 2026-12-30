@@ -1,12 +1,173 @@
 // Offline contract and movement checks. Run with node tools/station/test.mjs.
 import assert from 'node:assert/strict'
 import {rooms,fixtures,route,walkable,vacancy,machines} from '../../public/station-map.js'
-import {Station,Replay,needsUser,shouldAlert,chatAdvice} from '../../public/station-state.js'
+import {Station,Replay,needsUser,shouldAlert,chatAdvice,forecast,resetTime,iconState,
+  quietAt,alertsFor,awaySummary,walkCrew} from '../../public/station-state.js'
 import {ChatActivity} from '../../public/chat-size.js'
 import {demo} from '../../public/station-demo.js'
 import {fuel,frameMeter} from '../../public/station-light.js'
 
 let samples=0
+{
+  const m=60000, now=Date.UTC(2026,11,30,12), reset=now+120*m
+  const point=(age,used,resets=reset)=>({t:now-age*m,used,resets})
+  const iso=new Date(reset).toISOString()
+  for (const value of [reset,reset/1000,iso]) assert.equal(resetTime(value),reset)
+  const rise=[point(10,40,iso),point(0,50,reset/1000)]
+  assert.deepEqual(forecast(rise,now),{state:'out',at:now+50*m})
+  assert.equal(forecast([point(10,35),point(0,40)],now).state,'lasts','reset exactly at 100%')
+  assert.equal(forecast(rise,now+30*m).state,'out')
+  for (const list of [[],[point(0,10)],[point(9,0),point(0,10)],[point(10,10),point(0,10)],
+    [point(60,0),point(9,30),point(0,20)],[point(61,1),point(0,25)],
+    [point(10,0,reset+1),point(0,20)],[point(10,0),point(0,10,'bad')],
+    [point(10,0,now),point(0,10,now)]]) assert.equal(forecast(list,now).state,'early')
+  assert.equal(forecast(rise,now+30*m+1).state,'early')
+  const week=now+3*1440*m
+  assert.equal(forecast([point(1440,20,week),point(0,21,week)],now).state,'lasts')
+  assert.equal(forecast([point(1441,20,week),point(0,21,week)],now).state,'early')
+  assert.equal(forecast([point(120,20),point(0,21)],now,'week').state,'lasts')
+  assert.equal(forecast([point(55,0),point(20,90),point(10,4),point(0,5)],now).state,'lasts')
+  const w=new Station(), events=[]
+  demo('busy','42',e=>{events.push({...e,at:now});w.ingest(e,now)},now)
+  assert.deepEqual([...w.limits.values()].flatMap(e=>[e.five.used,e.week.used]),[38,63,21,44])
+  const states=world=>Object.entries(world.limitHistory).map(([id,h])=>forecast(h.samples,now,id.split('-')[1]).state)
+  assert.deepEqual(states(w),['out','lasts','early','early'])
+  const r=new Replay({start:now-1,end:now,events})
+  r.seek(now)
+  assert.deepEqual(states(r.station),states(w))
+  assert.notEqual(r.station.limitHistory,w.limitHistory)
+  r.seek(now-1)
+  assert.deepEqual(states(r.station),[])
+}
+{
+  const w=new Station(), m=60000, now=Date.UTC(2026,11,30,12), resets=now+60*m
+  const limit=(t,used,reset=resets)=>({k:'limits',who:'claude',t,five:{used,resets:reset}})
+  const send=(world,e,options={low:true})=>alertsFor(e,world.ingest(e,e.t),options,e.t)
+  assert.deepEqual(send(w,limit(now,88)),[])
+  assert.deepEqual(send(w,limit(now+1,89)),[])
+  const [alert]=send(w,limit(now+2,90))
+  assert.equal(alert.id,'claude-five')
+  const h=w.limitHistory[alert.id]
+  assert.equal(h.samples.length,1)
+  assert.equal(h.samples[0].used,90)
+  h.warned=alert.resets
+  const restored=new Station()
+  restored.limitHistory=JSON.parse(JSON.stringify(w.limitHistory))
+  restored.ingest({k:'batch',events:[limit(now+3,90)]},now+3)
+  assert.deepEqual(send(restored,limit(now+11*m,99)),[])
+  const next=resets+5*60*m
+  assert.deepEqual(send(restored,limit(resets,10,next)),[])
+  assert.equal(send(restored,limit(resets+10*m,20,next))[0].resets,next,'forecast alone warns')
+  assert.deepEqual(send(restored,limit(resets+11*m,21,next),{}),[])
+  assert.deepEqual(send(restored,{...limit(resets+12*m,95,next),r:1}),[])
+  assert.deepEqual(send(restored,limit(resets+13*m,2,next)),[])
+  assert.equal(restored.limitHistory[alert.id].samples.length,1)
+  for (let i=0;i<=1500;i++) {
+    const t=now+i*m, part={used:10,resets:now+3000*m}
+    w.ingest({k:'limits',who:'codex',t,five:part,week:part,r:1},t)
+  }
+  assert.equal(w.limitHistory['codex-week'].samples.length,1441)
+  assert.equal(w.limitHistory['codex-five'].samples.length,61)
+  assert.equal(h.samples.length,1)
+}
+{
+  const time=(h,m=0)=>+new Date(2026,11,30,h,m)
+  for (const [h,m,muted] of [[21,59,false],[22,0,true],[0,0,true],[7,59,true],[8,0,false]])
+    assert.equal(quietAt({quiet:true},time(h,m)),muted)
+  const daytime={quiet:true,from:'10:00',to:'16:00'}
+  assert.ok(quietAt(daytime,time(10)) && !quietAt(daytime,time(16)))
+  const w=new Station(), now=time(12), all={failure:true,long:true,low:true}
+  const send=(e,options=all)=>alertsFor(e,w.ingest(e,now),options,now)
+  const ask={k:'ask',s:'a',text:'Approve?',t:now}
+  assert.equal(iconState(w),'green')
+  assert.equal(send({k:'end',s:'wait',t:now},{}).length,1)
+  assert.equal(iconState(w),'amber')
+  const run=(cmd,ms,err=false,options=all,fields={})=>{
+    w.ingest({k:'tool',cat:'shell',s:'b',id:1,cmd,t:now-ms},now-ms)
+    return send({k:'result',s:'b',id:1,t:now,err,...fields},options)
+  }
+  assert.deepEqual(run('node worker.js',9999,true),[])
+  assert.equal(run('npm test',10,true)[0].body,'npm test failed')
+  assert.equal(iconState(w),'red')
+  assert.equal(iconState(w.view('wait')),'amber')
+  assert.equal(send(ask,{})[0].body,'Needs you · Approve?')
+  assert.equal(iconState(w),'amber')
+  assert.equal(iconState(w.view('b')),'red')
+  for (const options of [{needs:false},{replay:true},{project:'other'},daytime]) assert.deepEqual(send(ask,options),[])
+  assert.deepEqual(send({...ask,r:1}),[])
+  assert.deepEqual(send({k:'batch',events:[ask]}),[])
+  assert.deepEqual(run('npm test',10,true,{}),[])
+  assert.deepEqual(run('npm test',10,true,all,{r:1}),[])
+  assert.deepEqual(run('npm test',120000,false,{}),[])
+  assert.deepEqual(run('npm test',119999),[])
+  assert.deepEqual(run('npm test',120000,false,all,{pending:true}),[])
+  assert.deepEqual(run('npm test',120000,true,{long:true}),[])
+  assert.equal(run('npm test',120000)[0].body,'npm test finished')
+  for (const cmd of ['npm run dev','tsc --watch','node server.js','npm start','vite serve'])
+    assert.deepEqual(run(cmd,150000),[])
+  w.ingest({k:'bg',s:'b',id:2,cmd:'npm run build',t:now-150000})
+  assert.equal(send({k:'bgdone',s:'b',id:2,t:now,status:'completed'})[0].body,'npm run build finished')
+  const replay=new Replay({start:0,end:2,events:[{...ask,at:1},{k:'end',s:'b',t:2,at:2}]})
+  replay.speed=1
+  replay.advance(2,2)
+  assert.equal(iconState(replay.station),'neutral')
+  assert.deepEqual(replay.station.log,[])
+  assert.equal(awaySummary(replay.station,0,600000),undefined)
+}
+{
+  const w=new Station(), to=24*60000
+  let t=100
+  const send=(k,fields={})=>w.ingest({k,t:++t,s:'work',...fields},t)
+  assert.equal(awaySummary(w,0,to),undefined)
+  send('ask')
+  assert.equal(awaySummary(w,0,599999),undefined)
+  assert.equal(awaySummary(w,0,600000).groups[0].title,'Needs you')
+  send('think')
+  send('end',{ag:'helper',finished:true})
+  send('end',{r:1,finished:true})
+  assert.equal(awaySummary(w,0,to),undefined)
+  for (const cmd of ['git commit','git merge topic','git commit --dry-run','echo "git commit"','npm test']) {
+    const id=t
+    send('tool',{id,cat:'shell',cmd})
+    send('result',{id,err:cmd==='npm test'})
+  }
+  const failed=w.failures[0]
+  for (let i=0;i<7;i++) send('end',{s:String(i),finished:true})
+  send('end',{s:'6',finished:true})
+  send('batch',{events:[{k:'end',s:'waiting',t},{k:'session',s:'work',t}]})
+  const summary=awaySummary(w,0,to)
+  assert.equal(summary.minutes,24)
+  assert.deepEqual(summary.groups.map(g=>g.title),['Needs you','Failed','Committed','Finished'])
+  const [needs,failure,commits,ends]=summary.groups
+  assert.equal(needs.rows.length,1)
+  assert.equal(failure.rows[0].processId,failed.id)
+  assert.equal(commits.rows[0].count,2)
+  assert.equal(ends.rows.length,4)
+  assert.equal(ends.rows[0].count,2)
+  assert.equal(ends.more,3)
+  assert.ok(!w.crew.has(ends.rows[0].id))
+  assert.equal(ends.rows[0].name,'Claude')
+  assert.deepEqual(awaySummary(w.view('work'),0,to).groups.map(g=>g.title),['Failed','Committed'])
+  assert.equal(awaySummary(w.view('work'),1000,to),undefined)
+  for (let i=0;i<205;i++) send('end',{finished:true})
+  assert.equal(w.log.length,200)
+  assert.equal(w.log.at(-1).at,t-199)
+}
+{
+  const w=new Station()
+  assert.equal(walkCrew(w,null,1),undefined)
+  for (const s of ['one','two','three']) w.ingest({k:'session',s,t:0})
+  w.ingest({k:'ask',s:'two',t:1})
+  const [first,second,last]=w.orderedCrew()
+  const start=walkCrew(w,null,1)
+  assert.equal(start.id,first.id)
+  assert.equal(walkCrew(w,null,-1).id,last.id)
+  assert.equal(walkCrew(w,start,1).id,second.id)
+  assert.equal(walkCrew(w,walkCrew(w,start,-1),1).id,first.id)
+  assert.equal(walkCrew(w.view('three'),null,1).id,last.id)
+  w.ingest({k:'gone',s:'two',t:2})
+  assert.equal(walkCrew(w,start,0).id,second.id)
+}
 {
   const events=[{k:'session',s:'one',project:'start',at:10,t:0},
     {k:'usage',s:'one',out:3,at:20,t:1},

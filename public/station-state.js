@@ -16,6 +16,87 @@ export const name = a => a.label || (a.ag==null ? (a.session.tool==='codex'?'Cod
 export const projectKey = s => s.projectId ?? s.project
 export const needsUser = a => a.ask || (a.waiting && !a.finished)
 export const shouldAlert = e => !e.r && (e.k==='ask' || (e.k==='end' && !e.finished))
+const minute=60_000, lookback={five:60*minute,week:1440*minute}
+export const awayAfter=10*minute
+export function resetTime(value) {
+  if (!value) return null
+  const ms=typeof value==='string' && !Number.isFinite(+value) ? Date.parse(value) :
+    +value<1e11 ? +value*1000 : +value
+  return Number.isFinite(ms) ? ms : null
+}
+export function forecast(samples,now,period=samples.at(-1)?.period) {
+  const last=samples.at(-1), early={state:'early',at:null}
+  const reset=resetTime(last?.resets)
+  if (!reset || reset<=now || now-last.t>30*minute || last.t>now) return early
+  // A weekly window can also have less than five hours left. The meters always pass their period.
+  const since=now-lookback[period ?? (reset-now>5*60*minute?'week':'five')]
+  let first=last
+  for (let i=samples.length-2;i>=0;i--) {
+    const p=samples[i]
+    if (p.t<since || resetTime(p.resets)!==reset || p.used>first.used) break
+    first=p
+  }
+  const span=last.t-first.t, rise=last.used-first.used
+  if (!(span>=10*minute && rise>0)) return early
+  const at=last.t+Math.max(0,100-last.used)*span/rise
+  return {state:at<reset?'out':'lasts',at}
+}
+export function iconState(world) {
+  if (world.replay) return 'neutral'
+  const crew=[...world.crew.values()]
+  if (crew.some(a=>a.ask)) return 'amber'
+  if (world.failures.length) return 'red'
+  return crew.some(needsUser)?'amber':'green'
+}
+const ongoing=cmd=>/\b(?:dev|serve|watch|start|server)\b/i.test(cmd)
+export function quietAt({quiet,from='22:00',to='08:00'},now) {
+  if (!quiet) return false
+  const date=new Date(now)
+  const time=[date.getHours(),date.getMinutes()].map(n=>String(n).padStart(2,'0')).join(':')
+  return from>to ? time>=from || time<to : time>=from && time<to
+}
+export function alertsFor(e,outcome,options,now) {
+  if (e.r || e.k==='batch' || options.replay || quietAt(options,now)) return []
+  const {agent,process:p,low}=outcome || {}
+  if (low) return options.low ? low : []
+  if (!agent || options.project!=null && projectKey(agent.session)!==options.project) return []
+  if (shouldAlert(e) && options.needs!==false) return [{agent,body:agent.task}]
+  if (p?.unseen && options.failure) return [{agent,body:p.label+' failed'}]
+  if (options.long && p?.command && !p.error && p.end-p.t>=2*minute && !ongoing(p.command) &&
+      (e.k==='result' || e.status==='completed')) return [{agent,body:p.label+' finished'}]
+  return []
+}
+export function walkCrew(world,previous,delta) {
+  const order=world.orderedCrew().filter(a=>!a.leaving).map(a=>a.id)
+  if (!order.length) return
+  let index=order.indexOf(previous?.id)
+  if (index<0 && previous) {
+    const old=previous.order, i=old.indexOf(previous.id)
+    const next=old.slice(i+1).concat(old.slice(0,i)).find(id=>order.includes(id))
+    index=next ? order.indexOf(next) : 0
+  }
+  if (index<0 && delta<0) index=0
+  return {id:order[(index+delta+order.length)%order.length],order}
+}
+export function awaySummary(world,from,to) {
+  const minutes=Math.floor((to-from)/minute)
+  if (world.replay || to-from<awayAfter) return
+  const groups=[]
+  for (const title of ['Needs you','Failed','Committed','Finished']) {
+    const rows=new Map()
+    if (title==='Needs you') {
+      for (const a of world.orderedCrew()) if (needsUser(a)) rows.set(a.id,{id:a.id,count:1})
+    } else for (const entry of world.log) {
+      if (entry.at<from || entry.at>to || entry.title!==title) continue
+      if (world.project!=null && entry.project!==world.project) continue
+      const row=rows.get(entry.id)
+      if (row) row.count++
+      else rows.set(entry.id,{...entry,count:1})
+    }
+    if (rows.size) groups.push({title,rows:[...rows.values()].slice(0,4),more:Math.max(0,rows.size-4)})
+  }
+  if (groups.length) return {minutes,groups}
+}
 const failed = status => /error|fail|cancel|abort|kill|reject|timeout/i.test(status)
 const kinds = new Set('session agent agentdone prompt say think tool code result bg bgdone end ask gone usage cost context limits'.split(' '))
 function stripSetup(command) {
@@ -44,12 +125,15 @@ function isCheck(cmd) {
     checkCommands.some(pattern=>pattern.test(part.trim())))
 }
 // A successful shell result only vouches for the final command and its && prerequisites.
-function celebrate(world,command,now) {
+function celebrate(world,agent,command,now) {
   const tail=command.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g,'_').split(/\|\||[;|]/).at(-1)
   for (const part of tail.split('&&')) {
     const cmd=stripSetup(part)
     if (/^git (?:-C \S+ )?(?:commit|merge)(?: |$)/i.test(cmd) &&
-        !/ --(?:dry-run|abort|quit|help)(?: |$)/.test(cmd) && now-world.launch>=5000) world.launch=now
+        !/ --(?:dry-run|abort|quit|help)(?: |$)/.test(cmd)) {
+      world.remember('Committed',agent,now)
+      if (now-world.launch>=5000) world.launch=now
+    }
     if (/^(?:npm (?:run )?test|cargo test|node (?:-\S+ )*--test|(?:(?:npx|python3? -m|pnpm exec) )?(?:vitest|jest|playwright test|pytest|tsc))(?: |$)/i.test(cmd) &&
         now-world.passed>=5000) world.passed=now
   }
@@ -69,7 +153,7 @@ export class Replay {
   seek(time) {
     // Forward continues from here. Only going back replays from the start.
     if (!(time>=this.time)) {
-      this.station=new Station()
+      this.station=new Station(true)
       this.index=0
     }
     this.time=time
@@ -94,6 +178,38 @@ export class Replay {
 }
 
 export class Station {
+  constructor(replay=false) { this.replay=replay }
+  log=[]
+  remember(title,a,at,processId) {
+    if (this.replay) return
+    this.log.unshift({title,at,id:a.id,name:name(a),project:projectKey(a.session),label:a.session.project,processId})
+    if (this.log.length>200) this.log.pop()
+  }
+  limitHistory={}
+  readLimits(e,now) {
+    const {who,t}=e, low=[]
+    if (this.limits.get(who)?.t>t) return
+    this.limits.set(who,e)
+    for (const period of ['five','week']) {
+      const part=e[period]
+      if (!Number.isFinite(part?.used) || !Number.isFinite(t)) continue
+      const id=who+'-'+period, resets=resetTime(part.resets), used=part.used
+      const history=this.limitHistory[id] ??= {samples:[]}
+      const samples=history.samples, last=samples.at(-1)
+      if (last?.t>t) continue
+      const same=last && last.resets===resets && used>=last.used
+      if (!same) {
+        samples.length=0
+        if (!resets) delete history.warned
+      } else if (Math.floor(t/minute)===Math.floor(last.t/minute)) samples.pop()
+      samples.push({t,used,resets})
+      while (samples[0].t<t-lookback[period]) samples.shift()
+      if (this.replay || e.r || resets!=null && resets<=now || history.warned===resets) continue
+      const crossed=same && last.used<90 && used>=90
+      if (crossed || forecast(samples,now,period).state==='out') low.push({id,who,period,resets})
+    }
+    return {low}
+  }
   writers = new Map()
   get clashUntil() {
     return Math.max(-Infinity,...[...this.sessions.values()].map(s=>s.clashUntil ?? -Infinity))
@@ -127,7 +243,7 @@ export class Station {
     return p.end==null && !!samples && now-p.t>samples.threshold
   }
   sample(p) {
-    if (!p.command || /\b(?:dev|serve|watch|start|server)\b/i.test(p.command) || p.end<p.t) return
+    if (!p.command || ongoing(p.command) || p.end<p.t) return
     const samples=this.durations.get(p.command) || []
     samples.push(p.end-p.t)
     if (samples.length>20) samples.shift()
@@ -203,7 +319,7 @@ export class Station {
     return Object.assign(Object.create(this),{
       sessions:subset(this.sessions,s=>projectKey(s)===project),crew:subset(this.crew,matches),
       processes:subset(this.processes,job),finished:this.finished.filter(job),
-      pulses:this.pulses.filter(p=>matches(p.agent))
+      pulses:this.pulses.filter(p=>matches(p.agent)),project
     })
   }
   activity(exclude) {
@@ -288,7 +404,8 @@ export class Station {
       // A reconnect replaces the entire snapshot, including jobs gone while offline.
       const prior = this.failures
       for (const [id,t] of this.seen) if (now-t>recent) this.seen.delete(id)
-      Object.assign(this,new Station(),{seen:this.seen,revision:this.revision+1,launch:this.launch,passed:this.passed})
+      Object.assign(this,new Station(this.replay),{seen:this.seen,revision:this.revision+1,launch:this.launch,passed:this.passed,
+        log:this.log,limitHistory:this.limitHistory})
       for (const event of e.events) this.ingest({...event,r:1},now)
       // History may have rolled past an unacknowledged failure while offline.
       for (const p of prior) if (!this.failures.some(f=>f.id===p.id) &&
@@ -304,7 +421,7 @@ export class Station {
     if (!kinds.has(e.k)) return
     this.revision++
     const {s,ag,t} = e
-    if (e.k === 'limits') { this.limits.set(e.who,e); return }
+    if (e.k === 'limits') return this.readLimits(e,now)
     if (e.k === 'gone') {
       this.sessions.delete(s)
       for (const [id,a] of this.crew) if (a.session.s === s) this.crew.delete(id)
@@ -333,7 +450,7 @@ export class Station {
       const command = p?.command || normalize(e.cmd)
       const successes = session.successes
       if (!error && !e.pending && command) {
-        if (!e.r && p && (e.k==='result' || e.status==='completed')) celebrate(this,command,now)
+        if (!e.r && p && (e.k==='result' || e.status==='completed')) celebrate(this,p.agent,command,now)
         successes.set(command,Math.max(t,successes.get(command) ?? -Infinity))
         for (const f of this.failures) if (f.s===s && f.command===command && t>=f.end) this.clear(f)
       }
@@ -346,6 +463,7 @@ export class Station {
           p.smoke = error && !e.r ? now+2100 : 0
           p.unseen = error && (e.k==='bgdone' || t-p.t>=10_000 || isCheck(command)) &&
             (!e.r || now-t<=recent) && !this.seen.has(p.id) && !(successes.get(command)>t)
+          if (!e.r && p.unseen) this.remember('Failed',p.agent,now,p.id)
           this.record(p.agent,t,(p.unseen?'Failed ':error?'Exited ':'Completed ')+p.label)
           if (!p.unseen && !p.smoke) p.motor = null
           this.finished.unshift(p)
@@ -360,6 +478,7 @@ export class Station {
       if (e.k==='result' && a && a.job!=null && a.job===e.id) {
         this.destination(a,'core','Thinking',e,ag==null ? [session.pad] : undefined)
       }
+      if (p && !e.pending) return {agent:p.agent,process:p}
       return
     }
     if (e.k==='tool' && e.cat!=='shell' && this.processes.delete(procId)) this.assignMachines()
@@ -400,7 +519,10 @@ export class Station {
       case 'ask':
         this.destination(a,'lounge','Needs you · '+e.text,e,[{x:rooms.lounge.x+96,y:rooms.lounge.y+24,dir:'down'}])
         break
-      case 'end': this.destination(a,'lounge',e.finished?'Finished':'Waiting for you',e); break
+      case 'end':
+        this.destination(a,'lounge',e.finished?'Finished':'Waiting for you',e)
+        if (!e.r && ag==null) this.remember('Finished',a,now)
+        break
       case 'say':
         a.message = e.text
         a.speechUntil = e.r ? 0 : now+6000
@@ -430,6 +552,7 @@ export class Station {
       }
     }
     if (e.k!=='agent') this.record(a,t,e.k==='say' ? e.text : a.task)
+    if (shouldAlert(e)) return {agent:a}
   }
   step(a,e,text) {
     const bg=e.k==='bg'

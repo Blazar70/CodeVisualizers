@@ -27,8 +27,9 @@ export function demo(mode, seed, send, now = Date.now()) {
   }
   for (const who of ['claude','codex']) {
     const first = who === 'claude'
-    add('limits',null,{who,five:{used:first?38:21,resets:now+(first?7200:11400)*1000},
-      week:{used:first?63:44,resets:now+(first?3:5)*86400000}})
+    const five=now+(first?7200:11400)*1000, week=now+(first?3:5)*86400000
+    if (first) add('limits',null,{who,five:{used:20,resets:five},week:{used:62.9,resets:week}},1200)
+    add('limits',null,{who,five:{used:first?38:21,resets:five},week:{used:first?63:44,resets:week}})
   }
   const commands = ['npm run dev','tsc --watch','node sync.mjs','vite preview','vitest --watch','npm run docs',
     'node worker.js','npm run lint','node sample.mjs','npm run build','cargo test','node api.js','npm run check',

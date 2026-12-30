@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>The Station</title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/png" sizes="32x32">
 <style>
 :root {color-scheme:dark; --ink:#071115; --line:#284341; --text:#e3f5ed; --soft:#a3beb7;
   --green:#8bf9b4; --bar:#102323; --rail:336px; font:13px/1.4 Consolas,"Liberation Mono",monospace; color:var(--text)}
@@ -25,13 +25,19 @@ h1 svg {width:32px;height:32px;color:var(--green);filter:drop-shadow(0 0 6px #55
 .tools {margin-left:auto;gap:4px}
 .tools button,.expand,.close {display:flex;align-items:center;justify-content:center;gap:7px;min-width:32px;height:32px;padding:0 8px;border:1px solid var(--line);border-radius:4px}
 .tools button {color:#c9e8da}
-#settings {inset:50px 12px auto auto;margin:0;padding:14px;background:#0a171a;color:var(--green);border:1px solid #446e5d;border-radius:4px;box-shadow:0 8px 22px #0009;max-width:calc(100vw - 24px)}
-#settings [role=group] button {margin:9px 6px 6px 0;border:1px solid #446e5d;border-radius:4px;padding:6px 10px;color:var(--text)}
+#settings {inset:50px 12px auto auto;margin:0;padding:14px;background:#0a171a;color:var(--green);border:1px solid #446e5d;border-radius:4px;box-shadow:0 8px 22px #0009;max-width:calc(100vw - 24px);max-height:calc(100dvh - 64px);overflow:auto}
+#settings [role=group] button:not([role=switch]) {margin:9px 6px 6px 0;border:1px solid #446e5d;border-radius:4px;padding:6px 10px;color:var(--text)}
 #settings button[aria-pressed=true] {background:var(--green);color:var(--ink)}
 #settings small {display:block;color:var(--soft);max-width:240px}
 #effects {padding-bottom:10px}
 #settings [role=switch] {display:flex;justify-content:space-between;align-items:center;width:100%;min-width:190px;margin-bottom:10px;color:var(--text)}
-#settings [role=switch]:after {content:'';width:32px;height:18px;border-radius:10px;background:radial-gradient(circle at 9px 50%,white 6px,transparent 7px) #39504d}
+#settings [role=switch]:after {content:'';flex:none;margin-left:12px;width:32px;height:18px;border-radius:10px;background:radial-gradient(circle at 9px 50%,white 6px,transparent 7px) #39504d}
+#when {border-block:1px solid var(--line);padding-top:9px;margin-bottom:10px}
+#whenTitle {margin-bottom:8px}
+#hours {display:flex;gap:8px;align-items:center;margin-bottom:12px;color:var(--soft)}
+#hours input {font:inherit;border:1px solid #446e5d;background:#102323;color:var(--text);border-radius:4px;padding:4px 6px}
+#hours input:focus-visible {outline:2px solid #ffdf91}
+#hours input::-webkit-calendar-picker-indicator {cursor:pointer;opacity:.8}
 #settings [aria-checked=true]:after {background:radial-gradient(circle at 23px 50%,var(--ink) 6px,transparent 7px) var(--green)}
 #settings [disabled] {opacity:.5;cursor:default}
 #settings nav {border-top:1px solid var(--line);margin-top:12px;padding-top:8px;display:grid;grid-template-columns:1fr 1fr;gap:4px}
@@ -63,6 +69,7 @@ h1 svg {width:32px;height:32px;color:var(--green);filter:drop-shadow(0 0 6px #55
 main {position:fixed;inset:58px var(--rail) 0 0;overflow:hidden}
 #world {display:block;touch-action:none;cursor:grab}
 #world:active {cursor:grabbing}
+#announcement {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 #mini {position:absolute;left:14px;bottom:14px;border:1px solid #588a75;box-shadow:0 3px 14px #010911aa;background:#081419ed;line-height:0;padding:4px;border-radius:3px}
 #mini:before,#mini:after {content:'';position:absolute;width:9px;height:9px;border:solid var(--green);pointer-events:none}
 #mini:before {left:-1px;top:-1px;border-width:2px 0 0 2px}
@@ -126,8 +133,13 @@ section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!im
 .chatBlock .chatTrack,.chatBlock strong,.chatNote,.chatSize {grid-column:1/-1}
 .chatBlock strong {color:var(--tone)}
 .chatNote {color:var(--soft)}
-#card {position:absolute;right:12px;top:12px;width:min(310px,45%);max-height:calc(100% - 76px);overflow:auto;background:#09191bf7;border:1px solid #548470;border-radius:6px;box-shadow:0 8px 32px #010808aa;overflow-wrap:anywhere}
-#card .heading {position:sticky;top:0;padding-left:12px;justify-content:space-between}
+#card,#away {position:absolute;right:12px;top:12px;width:min(310px,45%);max-height:calc(100% - 76px);overflow:auto;background:#09191bf7;border:1px solid #548470;border-radius:6px;box-shadow:0 8px 32px #010808aa;overflow-wrap:anywhere}
+#card .heading,#away .heading {position:sticky;top:0;padding-left:12px;justify-content:space-between}
+#away {left:12px;right:auto;top:52px;max-height:calc(100% - 182px)}
+#awayBody {padding:0 12px 10px}
+#awayBody h3 {font:inherit;font-weight:bold;color:var(--green);margin:9px 0 2px}
+#awayBody button,#awayBody span {display:block;width:100%;text-align:left;padding:4px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#awayBody span {color:var(--soft)}
 #agentName,.step span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #details {padding:10px 12px;line-height:1.6}
 #details .chatBlock {padding:8px 0}
@@ -166,7 +178,9 @@ pre {margin:0;min-width:max-content;font:13px/1.5 Consolas,monospace;tab-size:2;
 pre div {padding:0 12px}
 .add {color:#a4ffbb;background:#103323}
 .del {color:#ffb7aa;background:#3d2023}
-.meter {gap:8px;padding:4px 13px;font-size:12px}
+.meter {gap:8px;padding:1px 13px;font-size:12px}
+.forecast {padding:0 13px 1px;color:var(--soft);font-size:11px;line-height:1.2}
+.forecast.out {color:#ffbf64}
 .meter .track {height:6px;background:#263d39;flex:1}
 .track div {height:100%;background:var(--green)}
 .meter .period {width:32px}
@@ -176,7 +190,9 @@ pre div {padding:0 12px}
 #codeBody .foot {gap:8px}
 #codeBody .foot :last-child {flex:none}
 .any {text-decoration:underline;text-underline-offset:3px;color:var(--green)}
-#limits .content {padding-bottom:9px}
+#limits .content {padding-bottom:5px}
+#limits .chatBlock {padding-block:5px;row-gap:2px}
+#limits .foot {padding-top:4px}
 dialog {padding:0;width:min(90vw,960px);max-height:86vh;color:var(--text);background:#071316;border:1px solid #58977d;box-shadow:0 14px 60px #0009}
 dialog::backdrop {background:#02080cc9}
 dialog .heading {padding-left:14px;justify-content:space-between}
@@ -187,8 +203,9 @@ dialog .content {max-height:calc(86vh - 42px)}
   .counts {display:none}
 }
 @media(max-width:899px) {
-  #card {inset:auto 0 0;width:auto;max-height:45%;border-radius:9px 9px 0 0}
-  body:has(section.open) #card,main:has(#card:not([hidden])) :is(#mini,#stop) {display:none}
+  #card,#away {inset:auto 0 0;width:auto;max-height:45%;border-radius:9px 9px 0 0}
+  body:has(section.open) :is(#card,#away),main:has(:is(#card,#away):not([hidden])) :is(#mini,#stop) {display:none}
+  main:has(#away:not([hidden])) #card {display:none}
   main {inset:52px 0 78px}
   #activity {display:block;position:fixed;inset:auto 0 46px;width:100%;height:32px;padding:0 12px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--green);background:#102323;border-top:1px solid var(--line)}
   #activity:hover {background:#1d3b36}
@@ -247,6 +264,18 @@ dialog .content {max-height:calc(86vh - 42px)}
 <div id="settings" popover>
   <button role="switch" aria-checked="false" id="alerts">Desktop alerts</button>
   <button role="switch" aria-checked="false" id="chime">Chime</button>
+  <div id="when" role="group" aria-labelledby="whenTitle">
+    <div id="whenTitle">Alert me when</div>
+    <button role="switch" aria-checked="true" id="needs">An agent needs me or stops</button>
+    <button role="switch" aria-checked="false" id="failure">A command or test fails</button>
+    <button role="switch" aria-checked="false" id="low">A limit is running low</button>
+    <button role="switch" aria-checked="false" id="long">A long command finishes</button>
+  </div>
+  <button role="switch" aria-checked="false" id="quietHours" aria-controls="hours">Quiet hours</button>
+  <div id="hours">
+    <input type="time" id="from" aria-label="Quiet hours start" value="22:00" required> to
+    <input type="time" id="to" aria-label="Quiet hours end" value="08:00" required>
+  </div>
   Effects<div id="effects" role="group" aria-label="Effects">
     <button value="full" aria-pressed="true">Full</button><button value="low" aria-pressed="false">Low</button>
     <small id="autoLow" role="status" hidden>Switched to Low because frames took over 12 ms. You can switch back to Full.</small>
@@ -259,7 +288,8 @@ dialog .content {max-height:calc(86vh - 42px)}
   <a href="/casebook" target="_blank" rel="noopener">Past sessions and replays</a>
 </div>
 <main>
-  <canvas id="world" aria-label="Station map. Drag to pan, wheel or plus and minus to zoom, 0 to fit, F to follow, Escape to stop."></canvas>
+  <canvas id="world" tabindex="0" role="application" aria-label="Station map. Right or Down for next agent, Left or Up for previous. Enter to follow, Escape to clear. Drag to pan, wheel or plus and minus to zoom, 0 to fit, F to follow."></canvas>
+  <div id="announcement" role="status" aria-live="polite"></div>
   <button id="filter" popovertarget="projects">All projects ▾</button>
   <div id="projects" popover></div>
   <div id="timeline" hidden>
@@ -273,6 +303,10 @@ dialog .content {max-height:calc(86vh - 42px)}
   <button id="mini" aria-label="Jump on minimap" title="Jump on minimap"><canvas id="radar" width="272" height="192"></canvas></button>
   <p id="quiet" hidden>Nothing running. Start Claude or Codex and it appears here.</p>
   <button id="stop" hidden aria-label="Stop following"></button>
+  <div id="away" hidden role="region" aria-labelledby="awayTitle">
+    <div class="heading"><strong id="awayTitle"></strong><button class="close" id="closeAway" aria-label="Close summary">×</button></div>
+    <div id="awayBody"></div>
+  </div>
   <div id="card" hidden role="region" aria-label="Agent details">
     <div class="heading"><strong id="agentName"></strong><button class="close" id="closeCard" aria-label="Close agent card">×</button></div>
     <div id="details"></div>

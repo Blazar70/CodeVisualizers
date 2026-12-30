@@ -1,5 +1,6 @@
 import { W, H, rooms, links } from './station-map.js'
-import { Station, Replay, elapsed, name, needsUser, projectKey, shouldAlert } from './station-state.js'
+import { Station, Replay, elapsed, name, needsUser, projectKey, resetTime, forecast, iconState,
+  alertsFor, quietAt, awayAfter, awaySummary, walkCrew } from './station-state.js'
 import { renderer, paint } from './station-art.js'
 import { frameMeter, fuel } from './station-light.js'
 import { demo } from './station-demo.js'
@@ -12,10 +13,20 @@ let replay, connection
 const nowAt=()=>replay?.time ?? Date.now()
 const compact = matchMedia('(max-width:899px)'), reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const params = new URLSearchParams(location.search)
+const isDemo=params.has('demo')
+if (!isDemo) {
+  try {
+    const saved=JSON.parse(localStorage.getItem('station-limits'))
+    for (const [id,h] of Object.entries(saved || {})) {
+      if (/^(claude|codex)-(five|week)$/.test(id) && Array.isArray(h?.samples) &&
+          h.samples.every(p=>Number.isFinite(p?.t) && Number.isFinite(p.used))) live.limitHistory[id]=h
+    }
+  } catch {}
+}
 const cam = {x:W/2,y:H/2,z:1}
 const panels = {}, dialog = document.querySelector('dialog')
 let follow, drag, pointer, hover, overReactor, selected, fitScale, lastEdit, demoNext, feed, retry, ready=false
-let dirty=true, lastRevision=-1, lastSecond=-1
+let dirty=true, lastRevision=-1, lastSecond=-1, cursor, away
 function node(tag,parent,cls,text) {
   const el=document.createElement(tag)
   if (cls) el.className=cls
@@ -143,6 +154,7 @@ function filterCaption() {
 }
 function filter(value) {
   reading=null
+  choose()
   project=value
   world=station.view(project)
   projectNames=station.projects()
@@ -249,9 +261,56 @@ function agentCard(a) {
   for (const h of helpers) node('button',body,'helper',name(h)).onclick=()=>track(h.id)
 }
 $('closeCard').onclick=()=>track()
+let lastInput=Date.now()
+function closeAway() {
+  if ($('away').contains(document.activeElement)) screen.focus()
+  $('away').hidden=true
+  away=null
+}
+$('closeAway').onclick=closeAway
+function showAway() {
+  const summary=awaySummary(world,away.from,away.to)
+  if (!summary) return closeAway()
+  const body=$('awayBody'), focus=document.activeElement?.dataset.entry
+  const content=document.createDocumentFragment()
+  $('awayTitle').textContent='While you were away · '+summary.minutes+' min'
+  for (const {title,rows,more} of summary.groups) {
+    node('h3',content,null,title)
+    for (const row of rows) {
+      const a=world.crew.get(row.id), present=a && !a.leaving
+      const label=present ? owner(a) : row.name+' · '+row.label
+      const line=node(present?'button':'span',content,null,label+(row.count>1?' × '+row.count:''))
+      if (!present) continue
+      line.dataset.entry=title+row.id
+      line.onclick=()=>{
+        const p=row.processId && world.finished.find(p=>p.id===row.processId)
+        closeAway()
+        if (p) selectProcess(p)
+        else track(row.id)
+      }
+    }
+    if (more) node('span',content,null,'and '+more+' more')
+  }
+  body.replaceChildren(content)
+  if (focus) ([...body.querySelectorAll('button')].find(b=>b.dataset.entry===focus) || $('closeAway')).focus({preventScroll:true})
+  $('away').hidden=false
+}
+function returned(from=lastInput) {
+  if (document.hidden) return
+  lastInput=Date.now()
+  if (replay || lastInput-from<awayAfter) return
+  away={from,to:lastInput}
+  showAway()
+  if (away && compact.matches && !dialog.open) for (const p of Object.values(panels)) openPanel(p,false)
+}
+for (const type of ['pointerdown','pointermove','keydown','wheel']) {
+  window.addEventListener(type,()=>returned(),{passive:true,capture:true})
+}
+document.addEventListener('visibilitychange',()=>returned())
 function selectProcess(p) {
   selected=p
   station.clear(p)
+  updateTitle()
   openPanel(panels.processes,true)
   processes(nowAt())
   panels.processes.body.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'})
@@ -295,7 +354,7 @@ function processes(now) {
     row.onclick=()=>selectProcess(p)
     clear.hidden=!p.unseen
     clear.setAttribute('aria-label','Clear failure '+p.label)
-    clear.onclick=()=>{station.clear(p);row.focus()}
+    clear.onclick=()=>{station.clear(p);updateTitle();row.focus()}
   }
   for (const el of old.values()) el.remove()
   if (!body.childElementCount) node('p',body,'muted','No processes')
@@ -370,7 +429,7 @@ function showEdit() {
   body.scrollTop=body.scrollLeft=0
   if (focused) $(focused)?.focus({preventScroll:true})
 }
-function limits() {
+function limits(now) {
   const {body}=panels.limits
   screen.setAttribute('aria-description','Reactor · '+fuel(world.limits).title)
   body.replaceChildren()
@@ -388,19 +447,26 @@ function limits() {
       fill.style.width=Math.min(100,Math.max(0,part?.used||0))+'%'
       if (part?.used>=90) fill.style.background='#ff9376'
       node('span',row,null,part ? Math.round(part.used)+'%' : '—')
-      const value=part?.resets, date=new Date(typeof value==='number' && value<1e11 ? value*1000 : value)
-      const valid=value && Number.isFinite(+date)
+      const valid=resetTime(part?.resets), date=new Date(valid)
       const text=valid ? date.toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit'}) : '—'
       node('span',row,'reset',text).title=valid?date.toLocaleString():'Unknown reset time'
+      const history=world.limitHistory[who+'-'+period]
+      if (!part || !history) continue
+      const {state,at}=forecast(history.samples,now,period)
+      if (state==='early') continue
+      const time=new Date(at).toLocaleString('en-GB',{weekday:period==='week'?'short':undefined,hour:'2-digit',minute:'2-digit'})
+      node('div',body,'forecast '+state,state==='out'?'Runs out about '+time+', before the reset':'Lasts until the reset')
     }
   }
 }
 function update(now) {
+  if (follow && (!world.crew.has(follow) || cursor && world.crew.get(follow).leaving)) track(undefined,true)
   if (lastRevision!==world.revision) {
     projectNames=station.projects()
     filterCaption()
+    if (cursor) choose(walkCrew(world,cursor,0))
+    if (away) showAway()
   }
-  if (follow && !world.crew.has(follow)) track()
   $('quiet').hidden=world.crew.size>0 || !ready
   $('crewCount').textContent=panels.agents.count.textContent=world.crew.size
   $('jobCount').textContent=world.processes.size
@@ -419,10 +485,8 @@ function update(now) {
   processes(now)
   activity()
   showEdit()
-  if (lastRevision!==world.revision) {
-    limits()
-    agentCard(world.crew.get(follow))
-  }
+  if (lastRevision!==world.revision || Math.floor(lastSecond/60)!==Math.floor(now/60000)) limits(now)
+  if (lastRevision!==world.revision) agentCard(world.crew.get(follow))
   lastRevision=world.revision
   lastSecond=Math.floor(now/1000)
 }
@@ -433,7 +497,8 @@ function clamp() {
   $('zoom').textContent=Math.round(cam.z*100/fitScale)+'%'
   dirty=true
 }
-function track(id) {
+function track(id,keepCursor=false) {
+  if (!keepCursor && cursor && cursor.id!==id) choose()
   if (id!==follow) reading=null
   follow=id
   lastRevision=-1
@@ -441,12 +506,29 @@ function track(id) {
   $('stop').hidden=!a
   $('follow').setAttribute('aria-pressed',!!a)
   if (a) {
+    if (compact.matches) closeAway()
     $('stop').textContent='Following '+name(a)+'  ×'
     cam.z=Math.max(cam.z,2.65)
     if (compact.matches) for (const p of Object.values(panels)) openPanel(p,false)
     clamp()
   }
   lastSecond=-1
+}
+function choose(next) {
+  const changed=cursor?.id!==next?.id
+  cursor=next
+  const a=world.crew.get(next?.id)
+  const text=a ? [name(a),projectName(a.session),a.task].join(', ') : ''
+  if (changed || $('announcement').textContent!==text) $('announcement').textContent=text
+  if (!changed) return
+  dirty=true
+  if (!a) return
+  const x=screen.width/2+(a.x-cam.x)*cam.z, y=screen.height/2+(a.y-cam.y)*cam.z
+  if (x<0 || x>screen.width || y<0 || y>screen.height) {
+    cam.x=a.x
+    cam.y=a.y-8
+    clamp()
+  }
 }
 function fit() {
   track()
@@ -512,10 +594,26 @@ $('settings').ontoggle=async e=>{
   catch { $('openIn').textContent='Settings unavailable.' }
 }
 window.addEventListener('keydown',e=>{
-  if (dialog.open || $('settings').matches(':popover-open') || e.metaKey || e.ctrlKey || e.altKey) return
+  if (dialog.open || document.querySelector(':popover-open') || e.metaKey || e.ctrlKey || e.altKey) return
+  if (document.activeElement===screen || document.activeElement===document.body) {
+    const step={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[e.key]
+    if (step) {
+      screen.focus({preventScroll:true})
+      const next=walkCrew(world,cursor,step)
+      if (follow) track()
+      choose(next)
+      e.preventDefault()
+      return
+    }
+    if (e.key==='Enter' && cursor) {
+      track(cursor.id)
+      e.preventDefault()
+      return
+    }
+  }
   switch (e.key.toLowerCase()) {
     case 'f': track(world.busiest(nowAt())?.id); break
-    case 'escape': track(); break
+    case 'escape': if (away) closeAway(); else track(); break
     case '0': fit(); break
     case '+': case '=': zoom(1.25); break
     case '-': zoom(.8); break
@@ -529,6 +627,7 @@ screen.onwheel=e=>{
 }
 screen.onpointerdown=e=>{
   if (e.button!==0 || drag) return
+  choose()
   screen.setPointerCapture(e.pointerId)
   drag={id:e.pointerId,x:e.clientX,y:e.clientY,cx:cam.x,cy:cam.y}
 }
@@ -621,6 +720,9 @@ function clock() {
   $('scrub').setAttribute('aria-valuetext',$('clock').textContent)
 }
 function switchView() {
+  closeAway()
+  choose()
+  lastInput=Date.now()
   station=replay?.station || live
   world=station.view(project)
   reading=selected=null
@@ -639,7 +741,7 @@ $('rewind').onclick=async()=>{
   if (replay) return goLive()
   $('rewind').disabled=true
   try {
-    const history=params.has('demo') ? {...demoLog,events:demoLog.events.slice(),end:Date.now()} :
+    const history=isDemo ? {...demoLog,events:demoLog.events.slice(),end:Date.now()} :
       await (await fetch('/events/station/history')).json()
     replay=new Replay(history)
     replay.seek(replay.end) // start from what was on screen, then step back
@@ -675,7 +777,7 @@ function wake() {
   audio.resume()
 }
 function chime() {
-  if (replay || !audio || !enabled('chime')) return
+  if (replay || !audio || !enabled('chime') || quietAt(alertOptions(),Date.now())) return
   for (const [i,hz] of [523,784].entries()) {
     const osc=audio.createOscillator(), gain=audio.createGain(), at=audio.currentTime+i*.16
     osc.frequency.value=hz
@@ -688,11 +790,26 @@ function chime() {
   }
 }
 const enabled=id=>$(id).getAttribute('aria-checked')==='true'
-for (const id of ['alerts','chime']) {
+function alertOptions() {
+  return {needs:enabled('needs'),failure:enabled('failure'),low:enabled('low'),long:enabled('long'),
+    quiet:enabled('quietHours'),from:$('from').value || '22:00',to:$('to').value || '08:00',project,replay:!!replay}
+}
+for (const id of ['from','to']) {
+  const input=$(id), key='station-'+id
+  try { input.value=localStorage.getItem(key) || input.defaultValue } catch {}
+  input.onchange=()=>{
+    if (!input.value) input.value=input.defaultValue
+    try { localStorage.setItem(key,input.value) } catch {}
+  }
+}
+for (const id of ['alerts','chime','needs','failure','low','long','quietHours']) {
   const button=$(id), key='station-'+id
-  button.disabled=!(id==='alerts'?'Notification' in window:'AudioContext' in window)
+  button.disabled=id==='alerts' && !('Notification' in window) || id==='chime' && !('AudioContext' in window)
   if (button.disabled) continue
-  try { button.setAttribute('aria-checked',localStorage.getItem(key)==='true') } catch {}
+  try {
+    const saved=localStorage.getItem(key)
+    if (saved!=null) button.setAttribute('aria-checked',saved==='true')
+  } catch {}
   button.onclick=async()=>{
     const on=!enabled(id)
     if (on && id==='alerts' && Notification.permission!=='granted') {
@@ -704,29 +821,82 @@ for (const id of ['alerts','chime']) {
   }
 }
 if (enabled('chime')) for (const type of ['pointerdown','keydown']) addEventListener(type,wake,{once:true})
+let lastIcon
+function planet(state) {
+  if (state===lastIcon) return
+  lastIcon=state
+  const canvas=document.createElement('canvas')
+  canvas.width=canvas.height=32
+  const c=canvas.getContext('2d'), ink='#071115'
+  c.fillStyle={green:'#8bf9b4',amber:'#ffbf50',red:'#ff6259',neutral:'#a3beb7'}[state]
+  c.strokeStyle=ink
+  c.lineWidth=2
+  c.beginPath()
+  c.arc(15,16,11,0,2*Math.PI)
+  c.fill()
+  c.stroke()
+  c.beginPath()
+  c.ellipse(15,16,15,4,-.45,0,2*Math.PI)
+  c.lineWidth=5
+  c.stroke()
+  c.strokeStyle=c.fillStyle
+  c.lineWidth=2
+  c.stroke()
+  c.strokeStyle=ink
+  c.beginPath()
+  if (state==='amber') {
+    c.moveTo(23,15)
+    c.lineTo(31,30)
+    c.lineTo(15,30)
+    c.closePath()
+    c.fill()
+    c.stroke()
+  } else if (state==='red') {
+    c.rect(17,17,14,14)
+    c.fill()
+    c.stroke()
+    c.beginPath()
+    c.moveTo(21,21)
+    c.lineTo(27,27)
+    c.moveTo(21,27)
+    c.lineTo(27,21)
+    c.stroke()
+  }
+  document.querySelector('link[rel=icon]').href=canvas.toDataURL()
+}
 function updateTitle() {
   const count=[...world.crew.values()].filter(needsUser).length
   const title=(replay?'Replay · ':count?'('+count+') ':'')+'The Station'
   if (document.title!==title) document.title=title
+  planet(iconState(world))
+}
+function notify(notices) {
+  if (!notices.length || !enabled('alerts') && !enabled('chime')) return
+  chime()
+  for (const {agent,body,id,who,period,resets} of notices) {
+    if (id) live.limitHistory[id].warned=resets
+    if (!enabled('alerts') || Notification.permission!=='granted') continue
+    const title=agent ? owner(agent) : who==='claude'?'Claude':'Codex'
+    const text=body || (period==='five'?'5-hour':'Weekly')+' limit is running low'
+    try { new Notification(title,{body:text,tag:id || agent.id}) } catch {} // Some mobile browsers only support service worker notifications.
+  }
 }
 function ingest(e) {
-  if (params.has('demo')) {
-    const at=Date.now()
+  const at=Date.now()
+  if (isDemo) {
     demoLog.events.push({...e,at})
     while (demoLog.events[0].at<at-3600000 || demoLog.events.length>20000) demoLog.events.shift()
     demoLog.start=Math.max(demoLog.start,at-3600000)
   }
   if (replay) { live.ingest(e); return } // keeps up quietly behind the replay
-  station.ingest(e)
+  const outcome=station.ingest(e,at)
   world=station.view(project)
   ready=true
   // Frames pause in hidden tabs. Attention signals must still update immediately.
   updateTitle()
-  if (!shouldAlert(e)) return
-  chime()
-  if (enabled('alerts') && Notification.permission==='granted') {
-    const a=station.crew.get(JSON.stringify([e.s,e.ag??null]))
-    try { new Notification(owner(a),{body:a.task,tag:a.id}) } catch {} // Some mobile browsers only support service worker notifications.
+  if (outcome) notify(alertsFor(e,outcome,alertOptions(),at))
+  if (!isDemo && (e.k==='limits' || e.k==='batch')) {
+    try { localStorage.setItem('station-limits',JSON.stringify(live.limitHistory)) } catch {}
   }
 }
 function connect() {
@@ -738,9 +908,11 @@ function connect() {
     if (feed.readyState===EventSource.CLOSED) retry=setTimeout(connect,3000)
   }
 }
-if (params.has('demo')) {
+updateTitle()
+if (isDemo) {
   signal('Demo','demo')
   demoNext=demo(params.get('demo'),params.get('seed'),ingest)
+  if (params.get('away')==='1') returned(Date.now()-24*60000)
 } else connect()
 
 let frameId, previous, demoTime=0, lastMap=0, active=false
@@ -771,7 +943,7 @@ function frame(stamp) {
   active=[...world.crew.values()].some(a=>a.path.length || a.flight) ||
     !reduced.matches && (world.pulses.length>0 || now-world.launch<1800)
   if (dirty || change || active || !reduced.matches) {
-    draw(world,cam,now,reduced.matches,follow,hover,selected,fitScale,low)
+    draw(world,cam,now,reduced.matches,follow,world.crew.get(cursor?.id) || hover,selected,fitScale,low)
     if (dirty || change || active && stamp-lastMap>90) { minimap(); lastMap=stamp }
     dirty=active && reduced.matches
     const work=performance.now()-start

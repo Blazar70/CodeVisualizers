@@ -583,13 +583,16 @@ function label(ctx,x,y,text,k,size=12,taken,kind) {
   const lines=text.split('\n')
   const w=Math.ceil(Math.max(...lines.map(line=>ctx.measureText(line).width)))+14
   const h=(size+2)*lines.length+6
-  if (kind==='speech') {
+  if (kind==='focus') {
+    x=Math.max(w/2,Math.min(ctx.canvas.width-w/2,x))
+    y=Math.max(h/2,Math.min(ctx.canvas.height-h/2,y))
+  } else if (kind==='speech') {
     x=Math.max(w/2,Math.min(ctx.canvas.width-w/2,x))
     y-=h/2
     // Move upward past obstacles in order, so we never cross back into a room label.
     taken.sort((a,b)=>b.y-a.y)
   }
-  if (kind) for (const b of taken) {
+  if (kind && kind!=='focus') for (const b of taken) {
     if (Math.abs(x-b.x)>=(w+b.w)/2+2 || Math.abs(y-b.y)>=(h+b.h)/2+2) continue
     if (kind==='name') return
     y=b.y-(h+b.h)/2-3
@@ -778,7 +781,7 @@ export function renderer(screen) {
     for (const a of robots.sort((a,b)=>priority(b)-priority(a))) {
       if (!priority(a) && z<2.2*fitScale) continue
       const text=a.ag==null ? a.session.project : name(a)
-      label(ctx,ox+a.x*z,oy+a.y*z+14,shorten(text,24),paint(a),12,taken,'name')
+      label(ctx,ox+a.x*z,oy+a.y*z+14,shorten(text,24),paint(a),12,taken,a===hover?'focus':'name')
     }
   }
 }
