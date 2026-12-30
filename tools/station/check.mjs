@@ -318,6 +318,7 @@ async function check(browser,width,height,mode) {
       await page.locator('#agentsBody button').filter({hasText:'Build orbital-ui'}).click()
       await page.waitForFunction(()=>!document.getElementById('stop').hidden)
       await page.locator('#card').waitFor()
+      await page.waitForFunction(()=>document.querySelector('#details').textContent.includes('Build orbital-ui'),null,{timeout:5000})
       assert.match(await page.locator('#details').textContent(),/GPT.*Build orbital-ui.*9,316 tokens.*Start a new chat when this finishes.*Editing.*Test runner/)
       if (width<900) await page.locator('#code .tab').click()
       await page.locator('.expand').click()
