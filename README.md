@@ -30,16 +30,22 @@ The cosy version, drawn as a side-on pixel-art cutaway. Your prompt prints as an
 
 ### Vesper Station: every agent on one map
 
-The other worlds follow one Claude Code session. The Station shows all your active Claude Code and Codex sessions at once, across projects, as robots in a pixel-art space station: coral for Claude, cyan for Codex. They read in the Archive, edit in the Forge, browse in Comms and wait for you in the Lounge, while every running command is a machine in the Engine room.
+The other worlds follow one Claude Code session. The Station shows all your active Claude Code and Codex sessions at once, across projects, as robots in a pixel-art space station: coral for Claude, cyan for Codex. They read in the Archive, edit in the Forge, browse in Comms and wait for you in the Lounge, while every running command is a machine in the Engine room. Each kind of work has its own animation, each room its own look, and every session has a number and colour that match its robots and its rows in the list.
 
-![Vesper Station: a neon-lit space station seen from above, with robots at work in seven rooms and side panels for agents, processes, code and limits](docs/screenshots/station.jpg)
+![Vesper Station: a retro pixel-art space station seen from above, with robots at work in seven rooms and side panels for agents, processes, code and limits](docs/screenshots/station.jpg)
 
-- **See who needs you.** Agents that need you or have failed move to the top, and failures stay red until you clear them. Desktop alerts and a chime are optional.
-- **Follow an agent.** Click a robot for its model, chat size, cost, helpers and last steps, or step through its latest 20 edits.
+- **See who needs you.** Agents that need you or have failed move to the top, and failures stay red until you clear them. Desktop alerts and a chime are optional, and Settings lets you choose what triggers them and when they stay quiet. The tab icon shows the state too.
+- **Follow an agent.** Click a robot for its model, chat size, cost, helpers and last steps, or step through its latest 20 edits. The arrow keys walk from robot to robot.
+- **Go to that chat.** The robot's card opens its chat in VS Code, or the project when the chat can't be opened directly.
+- **See unsaved work.** Each project shows its Git branch, uncommitted files and commits to push.
+- **Know when a limit runs out.** The Limits panel says whether you will last until the reset at your current pace.
+- **Catch up.** After 10 minutes away, a card sums up what you missed.
 - **Read the lights.** Busy rooms light up. The reactor is a fuel gauge for your most-used limit, and the shuttle launches when a commit succeeds.
 - **Catch trouble early.** Commands that run unusually long are marked, and you get a warning when two agents edit the same file.
 - **Open the file.** Click a file name in the Code panel to open it in VS Code.
 - **Rewind** up to an hour. Recording starts when you first open the page and is kept in memory only.
+- **Put it on a big screen.** Press B, or open `/station?big=1`. The view visits the busy rooms by itself and goes straight to whoever needs you.
+- **Hide names for screenshots.** One switch in Settings, or `?private=1`, replaces project names, titles, commands and code with made-up ones.
 
 ![Following one agent: its card shows the model, chat size, recent steps and helpers](docs/screenshots/station-agent.jpg)
 
@@ -121,7 +127,7 @@ Transcripts don't record when Claude Code stops to ask for permission. To show t
 ## Privacy
 
 - The server reads `~/.claude/projects/**/*.jsonl` on your machine and listens only on `127.0.0.1`. The API, event and Casebook routes refuse requests from other hosts.
-- The Station also reads `~/.codex/sessions` if you use Codex. It hides common secret formats and `.env` content, and it sends the page an ID for each edited file, never its full path. Only files inside that session's project folder can be opened.
+- The Station also reads `~/.codex/sessions` if you use Codex. It hides common secret formats and `.env` content, and it sends the page an ID for each edited file, never its full path. Only files inside that session's project folder can be opened. It also runs `git status` in the project folders, which changes nothing there.
 - It makes one outbound call: once a minute it asks `api.anthropic.com` for your plan usage, with the login Claude Code already stores. Turn this off with `--no-live-usage`; the limits then come from Claude Code's own cached values.
 - Costs are estimates from token counts at API list prices, not your bill.
 

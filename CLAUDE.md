@@ -32,7 +32,7 @@ node tools/ironworks/check.mjs strip nap 3 9   pictures of a movement from two s
 
 ## Vesper Station
 
-`station-feed.js` follows every Claude and Codex session and serves `/events/station`. In `public/`: `station-state.js` (rules, no drawing), `station-map.js` (rooms and routes), `station-art.js` (sprites), `station-light.js` (lighting), `station.js` (page), `station-demo.js` (`?demo=busy&seed=42`).
+`station-feed.js` follows every Claude and Codex session and serves `/events/station`. In `public/`: `station-state.js` (rules, no drawing), `station-map.js` (rooms and routes), `station-sprites.js` (robots and their actions), `station-props.js` (furniture, reactor, ships), `station-deck.js` (floors and walls), `station-art.js` (puts the sprites, labels and light on the canvas), `station-light.js` (lighting, tuning constants at the top), `station-private.js` (Hide names), `station.js` (page), `station-demo.js` (`?demo=busy&seed=42`).
 
 ```
 node --test tools/launcher.test.mjs
@@ -42,6 +42,8 @@ node tools/station/check.mjs              about 45 s, real browser. Run it alone
 ```
 
 - Screenshots for the README: demo only, never live sessions.
+- The art is drawn in code: 2 pixels per map unit, 12 frames a second, six-tone colour ramps. Every sprite is cached per look and frame. Check a changed pose as a strip of all its frames.
+- `station-private.js` is an allow-list. A new field on a session, agent or process stays hidden until it is added there, and the page then misses it while names are hidden.
 - A full path never goes to the page. It gets an opaque id, and `station.file(id)` checks it again before opening.
 
 ## Things that have cost time before

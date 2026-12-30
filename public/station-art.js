@@ -142,7 +142,8 @@ function sign(ctx,state,x,y,size,text,low,taken) {
 export function renderer(screen) {
   const ctx=screen.getContext('2d',{alpha:false}), deck=paintDeck()
   const background=space(rng(172)), light=lighting(deck)
-  const poses=new WeakMap(), last=new WeakMap()
+  // Agents and pads go by id: hiding names replaces their objects on every update.
+  const poses=new Map(), last=new Map()
   const box=(x,y,w,h,k)=>{
     ctx.fillStyle=k
     ctx.fillRect(round(x),round(y),w,h)
@@ -191,23 +192,23 @@ export function renderer(screen) {
     }
     for (const a of flights) {
       const progress=a.leaving ? 1-a.flight/.55 : a.flight/.55
-      place(a,a.x,a.y-23-progress*118,()=>propSprite('ship',tick,{fly:true,tone:a.session.tool}))
+      place('ship:'+a.id,a.x,a.y-23-progress*118,()=>propSprite('ship',tick,{fly:true,tone:a.session.tool}))
     }
     const reactorFrame=n=>reactorSprite(gauge.used,gaugeRamp[gauge.color] || 'steel',n)
     place(rooms.core,336,240,()=>reactorFrame(tick))
     if (!reduce && visible(336,240)) upcoming.push(()=>reactorFrame(tick+1))
     for (const s of world.sessions.values()) {
       const {x,y}=s.pad, lit=crew.some(a=>a.x===x && a.y===y && !a.flight)
-      place(s,x,y,()=>padSprite(s.trim,lit,lit?tick:0))
+      place('pad:'+s.s,x,y,()=>padSprite(s.trim,lit,lit?tick:0))
     }
     for (const a of crew) {
       if (a.flight) continue
-      let pose=poses.get(a)
+      let pose=poses.get(a.id)
       if (!pose) {
         let hash=0
         for (const ch of a.id) hash=(31*hash+ch.charCodeAt(0))>>>0
         pose={offset:(hash%37)/10}
-        poses.set(a,pose)
+        poses.set(a.id,pose)
       }
       const action=actionFor(a)
       if (action!==pose.action || now<pose.start) {
@@ -220,8 +221,12 @@ export function renderer(screen) {
       const frame=reduce?still[action]:action==='run'?a.step/4.5:action==='cheer'?a.cheer*FPS:
         (now-pose.start)*FPS/1000+pose.offset
       const look={kind:a.ag==null?tool:'helper',tone:tool,trim,num:number,rank:agentRank(a)}
-      place(pose,a.x,a.y,()=>crewSprite(look,action,frame,a.dir),a)
+      place(a.id,a.x,a.y,()=>crewSprite(look,action,frame,a.dir),a)
       if (!reduce) upcoming.push(()=>crewSprite(look,action,frame+1,a.dir))
+    }
+    if (poses.size>2*crew.length+20) {
+      for (const id of poses.keys()) if (!world.crew.has(id)) { poses.delete(id); last.delete(id) }
+      for (const key of last.keys()) if (typeof key==='string' && !poses.has(key)) last.delete(key)
     }
     warm(upcoming)
     first=false

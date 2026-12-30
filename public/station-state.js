@@ -40,6 +40,40 @@ const byTime = (a,b)=>a.edit.t-b.edit.t || a.order-b.order
 export const name = a => a.label || (a.ag==null ? (a.session.tool==='codex'?'Codex':'Claude') : a.ag)
 export const projectKey = s => s.projectId ?? s.project
 export const needsUser = a => a.ask || (a.waiting && !a.finished)
+export function chatLabel(session,live) {
+  if (!session?.chat || !live.sessions.has(session.s)) return ''
+  const kind=live.sessions.get(session.s).chat
+  return kind==='chat'?'Open chat in VS Code':kind==='project'?'Open project in VS Code':''
+}
+export function gitLine(g,full=false) {
+  if (!g?.branch) return ''
+  const {branch,files,ahead}=g
+  const parts=[branch]
+  if (files) parts.push(files+(full ? (files===1?' changed or new file':' changed or new files')+' not committed' : ' unsaved'))
+  if (ahead==null) parts.push('not on a remote')
+  else if (ahead) parts.push(ahead+(full ? ahead===1?' commit':' commits' : '')+' to push')
+  else if (!files) parts.push('all saved')
+  return parts.join(' · ')
+}
+// The tour uses wall time even when replay is paused. Activity uses station time.
+export function nextStop(world,now,stamp,previous) {
+  const crew=[...world.crew.values()].filter(a=>!a.leaving)
+  const urgent=crew.find(a=>a.id===previous?.urgent && needsUser(a)) ||
+    crew.find(a=>a.ask) || crew.find(needsUser)
+  if (urgent) return previous?.urgent===urgent.id ? previous : {urgent:urgent.id,room:urgent.room}
+  const overview=()=>({visited:[],until:stamp+12000})
+  if (!previous || previous.urgent || !crew.length && previous.room) return overview()
+  if (stamp<previous.until) return previous
+  if (previous.visited.length===3) return overview()
+  const scores=new Map()
+  for (const a of crew) {
+    const score=1+a.calls.filter(t=>now-t<60000).length
+    scores.set(a.room,(scores.get(a.room) || 0)+score)
+  }
+  const busy=[...scores.keys()].sort((a,b)=>scores.get(b)-scores.get(a))
+  const room=busy.find(r=>!previous.visited.includes(r)) || busy.find(r=>r!==previous.room) || busy[0]
+  return room ? {room,visited:[...previous.visited,room],until:stamp+12000} : overview()
+}
 export const shouldAlert = e => !e.r && (e.k==='ask' || (e.k==='end' && !e.finished))
 const minute=60_000, lookback={five:60*minute,week:1440*minute}
 export const awayAfter=10*minute
@@ -123,7 +157,7 @@ export function awaySummary(world,from,to) {
   if (groups.length) return {minutes,groups}
 }
 const failed = status => /error|fail|cancel|abort|kill|reject|timeout/i.test(status)
-const kinds = new Set('session agent agentdone prompt say think tool code result bg bgdone end ask gone usage cost context limits'.split(' '))
+const kinds = new Set('session agent agentdone prompt say think tool code result bg bgdone end ask gone usage cost context limits git'.split(' '))
 function stripSetup(command) {
   let text = command.trim()
   // Skip setup only at the start. Keep separators inside quoted paths and values.
@@ -308,6 +342,10 @@ export class Station {
     this.durations.set(p.command,samples)
   }
   sessions = new Map()
+  git = new Map()
+  pruneGit(id) {
+    if (this.git.has(id) && ![...this.sessions.values()].some(s=>projectKey(s)===id)) this.git.delete(id)
+  }
   crew = new Map()
   processes = new Map()
   finished = []
@@ -371,6 +409,7 @@ export class Station {
     const subset=(map,test)=>new Map([...map].filter(([,v])=>test(v)))
     return Object.assign(Object.create(this),{
       sessions:subset(this.sessions,s=>projectKey(s)===project),crew:subset(this.crew,matches),
+      git:this.git.has(project) ? new Map([[project,this.git.get(project)]]) : new Map(),
       processes:subset(this.processes,job),finished:this.finished.filter(job),
       pulses:this.pulses.filter(p=>matches(p.agent)),project
     })
@@ -465,9 +504,10 @@ export class Station {
         else if (kinds.has(event.k) && event.k!=='limits') present.add(event.s)
       }
       const numbers=new Map([...this.numbers].filter(([s])=>present.has(s)))
-      Object.assign(this,new Station(this.replay,this.preferred),{numbers,seen:this.seen,revision:this.revision+1,launch:this.launch,passed:this.passed,
-        log:this.log,limitHistory:this.limitHistory})
+      Object.assign(this,new Station(this.replay,this.preferred),{numbers,seen:this.seen,revision:this.revision+1,launch:this.launch,launchTone:this.launchTone,passed:this.passed,
+        log:this.log,limitHistory:this.limitHistory,git:this.git})
       for (const event of e.events) this.ingest({...event,r:1},now)
+      for (const id of this.git.keys()) this.pruneGit(id)
       // History may have rolled past an unacknowledged failure while offline.
       for (const p of prior) if (!this.failures.some(f=>f.id===p.id) &&
           !(this.sessions.get(p.s)?.successes.get(p.command)>p.end)) {
@@ -483,9 +523,16 @@ export class Station {
     this.revision++
     const {s,ag,t} = e
     if (e.k === 'limits') return this.readLimits(e,now)
+    if (e.k === 'git') {
+      if (!e.branch) this.git.delete(e.project)
+      else if (!(this.git.get(e.project)?.t>t)) this.git.set(e.project,e)
+      return
+    }
     if (e.k === 'gone') {
+      const session=this.sessions.get(s)
       this.sessions.delete(s)
       this.numbers.delete(s)
+      if (session) this.pruneGit(projectKey(session))
       for (const [id,a] of this.crew) if (a.session.s === s) this.crew.delete(id)
       for (const [id,p] of this.processes) if (p.s === s) this.processes.delete(id)
       this.assignMachines()
@@ -499,7 +546,11 @@ export class Station {
       this.member(s,null,e)
     }
     const session = this.sessions.get(s)
-    if (e.k === 'session') Object.assign(session,e)
+    if (e.k === 'session') {
+      const previous=projectKey(session)
+      Object.assign(session,e)
+      if (previous!==projectKey(session)) this.pruneGit(previous)
+    }
     if (e.k === 'context' && ag==null) session.context=e
     session.activity.ingest(e)
     if (session.context) session.advice=chatAdvice(session.context, session.activity, session.tool)

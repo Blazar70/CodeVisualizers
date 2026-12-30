@@ -52,6 +52,7 @@ async function interactions(page,compact) {
     const t=Date.now()-5000
     stationTest.ingest({k:'batch',events:[
       ...['done','work','wait','fail','ask'].map(s=>({k:'session',s,project:s,title:s==='work'?longTitle:'Build '+s,t})),
+      ...['done','work','wait','fail','ask'].map(project=>({k:'git',project,branch:'main',files:3,ahead:2,t})),
       {k:'end',s:'done',finished:true,t},{k:'end',s:'wait',t},{k:'ask',s:'ask',text:'Approve?',t},
       {k:'bg',s:'fail',id:'job',cmd:'cd src && npm test',t},
       {k:'bgdone',s:'fail',id:'job',status:'failed',t:t+1000},
@@ -215,6 +216,44 @@ async function pageFeatures(page) {
   await page.locator('#card').waitFor()
   assert.match(await page.locator('#agentName').textContent(),/telemetry/)
   assert.equal(await page.locator('#away').isVisible(),false)
+  assert.ok(await page.locator('#openChat').isDisabled())
+  assert.match(await page.locator('#agentsBody').textContent(),/main · 3 unsaved · 2 to push/)
+  await page.keyboard.press('b')
+  await page.locator('#broadcast').waitFor()
+  assert.equal(await page.locator('header').isVisible(),false)
+  await page.keyboard.press('b')
+  await page.locator('#card').waitFor()
+  assert.equal(await page.locator('#follow').getAttribute('aria-pressed'),'true')
+  await page.locator('#filter').click()
+  await page.keyboard.press('Escape')
+  await page.locator('[popovertarget=settings]').click()
+  await page.locator('#private').click()
+  await page.locator('#privateMark').waitFor()
+  const noNames=async()=>assert.doesNotMatch(await page.locator('body').innerHTML(),/star-chart|orbital-ui|telemetry|src\/orbit|const phi/)
+  await noNames()
+  await page.keyboard.press('Escape')
+  await page.locator('#rewind').click()
+  await page.locator('#timeline').waitFor()
+  await noNames()
+  await page.locator('[popovertarget=settings]').click()
+  await page.locator('#private').click()
+  assert.match(await page.locator('body').innerHTML(),/telemetry/)
+
+  // Fake the live feed and launcher. A helper must send its parent's session.
+  await page.addInitScript(()=>{window.EventSource=class { close(){} }})
+  await page.route('**/api/station/chat',route=>route.fulfill({json:{ok:true}}))
+  await page.goto(origin+'/station.html')
+  await page.evaluate(()=>{
+    const s='parent',t=Date.now()
+    stationTest.ingest({k:'batch',events:[{k:'session',s,chat:'chat',t},{k:'agent',s,ag:'helper',t}]})
+  })
+  if (page.viewportSize().width<900) await page.locator('#agents .tab').click()
+  await page.locator('#agentsBody .nested').click()
+  const sent=page.waitForRequest('**/api/station/chat')
+  await page.getByRole('button',{name:'Open chat in VS Code'}).click()
+  const request=await sent
+  assert.equal(request.method(),'POST')
+  assert.deepEqual(request.postDataJSON(),{s:'parent'})
 }
 async function lights(page) {
   const grip=page.getByRole('separator',{name:'Resize Agents'}), agents=page.locator('#agents')
