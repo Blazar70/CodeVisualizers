@@ -1,7 +1,7 @@
 // The parts that never move: hulls, bridges, the outside, and a floor and wall of its own for every room.
 import { W, H, rooms, links } from './station-map.js'
 import { ramps as S, INK, begin, finish, form, inBox, box, oval, poly, limb, fill, line } from './station-sprites.js'
-const {sin,cos,abs,max,min,floor,hypot,PI}=Math
+const {sin,cos,abs,max,min,floor,hypot,atan2,PI}=Math
 const random=seed=>()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296)
 const mix=s=>s.split(' ').map(h=>'#'+h)
 const tones={
@@ -60,14 +60,23 @@ const floors={
     box(r.x+91,r.y+58,10,r.h-72,1,S.dark,{b:-.15})
     for (let y=62;y<r.h-18;y+=5) { fill(r.x+92.5,r.y+y,7,1.5,INK); fill(r.x+94+(y%3),r.y+y,2,1,[S.green,S.blue,S.gold][y%3][3]) }
   },
-  // Dark polished rings around the reactor, with channels feeding it from each door.
+  // A round platform for the reactor, with a power line coming in from every door.
   core(r,k,q) {
-    const cx=r.x+96, cy=r.y+72
-    tile(r,24,(x,y,w,h)=>box(x,y,w,h,0,k,{p:7,b:-.1+(q()-.5)*.05}))
-    form((X,Y)=>hypot(X-cx,(Y-cy)*1.22)<72,cx-72,cy-60,144,120,k,{b:.02,edge:false,clip:(X,Y)=>Y>r.y+26 && Y<r.y+r.h-9})
-    for (const d of [54,63,71]) form((X,Y)=>abs(hypot(X-cx,(Y-cy)*1.22)-d)<.8,cx-d-1,cy-d,d*2+2,d*2,k,{flat:0,edge:false,clip:(X,Y)=>Y>r.y+26 && Y<r.y+r.h-9})
-    for (let i=0;i<24;i++) { const a=i*PI/12+.13; for (const d of [58.5]) { const X=cx+cos(a)*d, Y=cy+sin(a)*d/1.22; if (Y>r.y+30 && Y<r.y+r.h-12) { fill(X-1.5,Y-1,3,2,k[0]); fill(X-1,Y-.5,2,1,i%3?S.green[2]:S.green[4]) } } }
-    for (const s of [-1,1]) for (const [y,n] of [[28,54],[116,54]]) { fill(cx+(s<0?-86:32),r.y+y-1.5,n,4,k[0]); fill(cx+(s<0?-86:32),r.y+y-.5,n,.5,S.green[2]); fill(cx+(s<0?-86:32),r.y+y+1,n,.5,S.green[3]) }
+    const cx=r.x+96, cy=r.y+72, d=(X,Y)=>hypot(X-cx,(Y-cy)*1.25), inside=(X,Y)=>Y>r.y+26 && Y<r.y+r.h-9 && X>r.x+10 && X<r.x+r.w-10
+    tile(r,16,(x,y,w,h,i,j)=>{ box(x,y,w,h,0,k,{p:7,b:((i+j)%2?-.12:-.04)+(q()-.5)*.05}); fill(x+w/2-.5,y+h/2-.5,1,1,k[0]) })
+    const disc=(a,o)=>form((X,Y)=>d(X,Y)<a,cx-a,cy-a,a*2,a*2,k,{edge:false,clip:inside,...o})
+    disc(77,{flat:0}); disc(76,{flat:4}); disc(74.6,{flat:1})
+    for (let i=0;i<20;i++) form((X,Y)=>{
+      const n=d(X,Y); if (n>73 || n<38) return false
+      const a=((atan2((Y-cy)*1.25,X-cx)/PI*10+20.5)%20); return floor(a)===i && a%1>.035
+    },cx-74,cy-60,148,120,k,{p:8,b:(i%2?.1:0)+(q()-.5)*.04,edge:false,clip:inside})
+    for (const n of [54,64]) form((X,Y)=>abs(d(X,Y)-n)<.55,cx-n-1,cy-n,n*2+2,n*2,k,{flat:1,edge:false,clip:inside})
+    const wire=(...p)=>{
+      for (const [w,c] of [[3.2,INK],[2.4,S.dark[1]],[.8,S.green[2]]]) for (let i=1;i<p.length;i++) limb(...p[i-1],...p[i],w,[c,c,c,c,c,c],{flat:3,edge:false})
+      for (let i=1;i<p.length;i++) { const [a,b]=p[i-1], [X,Y]=p[i], n=hypot(X-a,Y-b); for (let u=4;u<n;u+=9) fill(a+(X-a)*u/n-1,b+(Y-b)*u/n-1,2,2,S.green[4]) }
+    }
+    for (const s of [-1,1]) { wire([cx+s*86,r.y+28],[cx+s*70,r.y+28],[cx+s*34,r.y+54]); wire([cx+s*86,r.y+116],[cx+s*72,r.y+116],[cx+s*32,r.y+92]) }
+    for (let i=0;i<20;i++) { const a=(i+.5)*PI/10, X=cx+cos(a)*70, Y=cy+sin(a)*70/1.25; if (inside(X,Y-3) && inside(X,Y+3)) { oval(X,Y,2.2,1.7,S.dark); fill(X-1,Y-.7,2,1.4,i%2?S.green[4]:S.green[3]) } }
   },
   // Scorched brick with embers in the cracks and soot around the hearths.
   forge(r,k,q) {

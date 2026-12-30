@@ -2,7 +2,7 @@ import { W, H, rooms, fixtures } from './station-map.js'
 import { elapsed, name, actionFor, agentRank } from './station-state.js'
 import { canvas, lighting, paint, space, fuel, shadow } from './station-light.js'
 import { crewSprite, FPS, still, ramps, INK } from './station-sprites.js'
-import { propSprite, loop, reactorSprite, gaugeRamp, padSprite } from './station-props.js'
+import { propSprite, loop, reactorSprite, gaugeSprite, gaugePoint, gaugeCount, sweepSprite, gaugeRamp, padSprite } from './station-props.js'
 import { paintDeck } from './station-deck.js'
 export { paint }
 
@@ -35,7 +35,7 @@ function idleWarmer() {
   }
   for (const state of ['on','slow','bad']) add('motor',{state})
   for (const type of new Set(fixtures.map(f=>f.type)))
-    if (!['motor','berth','crate'].includes(type)) add(type)
+    if (!['motor','berth','crate','reactor'].includes(type)) add(type)
   for (const tone of ['claude','codex']) add('ship',{fly:true,tone})
   let i=0, upcoming=[], scheduled=false
   function warm(deadline) {
@@ -173,6 +173,7 @@ export function renderer(screen) {
     }
     for (const [i,f] of fixtures.entries()) {
       const {type,x,y}=f, n=reduce?0:tick+i*7
+      if (type==='reactor') continue // drawn among the robots
       if (type==='berth') {
         if (flights.length) continue
         const u=reduce?1:(now-world.launch)/1800
@@ -194,15 +195,26 @@ export function renderer(screen) {
       const progress=a.leaving ? 1-a.flight/.55 : a.flight/.55
       place('ship:'+a.id,a.x,a.y-23-progress*118,()=>propSprite('ship',tick,{fly:true,tone:a.session.tool}))
     }
-    const reactorFrame=n=>reactorSprite(gauge.used,gaugeRamp[gauge.color] || 'steel',n)
-    place(rooms.core,336,240,()=>reactorFrame(tick))
-    if (!reduce && visible(336,240)) upcoming.push(()=>reactorFrame(tick+1))
+    const {x:cx,y:cy}=rooms.core.reactor, tone=gaugeRamp[gauge.color] || 'steel'
+    place('gauge',cx,cy,()=>gaugeSprite(gauge.used,tone))
+    if (!reduce && gaugeCount(gauge.used)>1) {
+      const [x,y]=gaugePoint(tick/2%gaugeCount(gauge.used)|0)
+      place('sweep',cx+x,cy+y,()=>sweepSprite(tone))
+    }
     for (const s of world.sessions.values()) {
       const {x,y}=s.pad, lit=crew.some(a=>a.x===x && a.y===y && !a.flight)
       place('pad:'+s.s,x,y,()=>padSprite(s.trim,lit,lit?tick:0))
     }
+    // The reactor is tall: robots behind it come first, robots in front after.
+    let standing=false
+    function reactor() {
+      standing=true
+      place(rooms.core,cx,cy,()=>reactorSprite(tone,tick))
+      if (!reduce && visible(cx,cy)) upcoming.push(()=>reactorSprite(tone,tick+1))
+    }
     for (const a of crew) {
       if (a.flight) continue
+      if (!standing && a.y>cy) reactor()
       let pose=poses.get(a.id)
       if (!pose) {
         let hash=0
@@ -224,9 +236,10 @@ export function renderer(screen) {
       place(a.id,a.x,a.y,()=>crewSprite(look,action,frame,a.dir),a)
       if (!reduce) upcoming.push(()=>crewSprite(look,action,frame+1,a.dir))
     }
+    if (!standing) reactor()
     if (poses.size>2*crew.length+20) {
       for (const id of poses.keys()) if (!world.crew.has(id)) { poses.delete(id); last.delete(id) }
-      for (const key of last.keys()) if (typeof key==='string' && !poses.has(key)) last.delete(key)
+      for (const key of last.keys()) if (typeof key==='string' && !['gauge','sweep'].includes(key) && !poses.has(key)) last.delete(key)
     }
     warm(upcoming)
     first=false

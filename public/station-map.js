@@ -30,12 +30,13 @@ room('comms', 'Comms', '#72e4da', 480, 64, 192, 152, (put, spot) => {
   put('tank', 96, 40, 20, 22)
 })
 room('core', 'Core', '#8dff94', 240, 168, 192, 144, (put, spot) => {
-  for (const x of [96, 48, 144]) spot(x, x === 96 ? 76 : 88, 'down')
-  for (const x of [32,64,96,128,160]) spot(x, 120, 'down')
-  for (const x of [40,80,112,152]) spot(x, 44, 'down')
-  for (const x of [28, 164]) put('tank', x, 60, 16, 20)
+  // The first five are the pads around the reactor.
+  for (const [x,y] of [[96,118],[40,78],[152,78],[52,112],[140,112],[24,96],[168,96],[72,52],[120,52]]) spot(x, y, 'down')
+  put('reactor', 96, 72, 36, 20)
+  for (const x of [40,152]) put('tank', x, 36, 16, 20)
   for (const x of [64,128]) put('coil', x, 36, 20, 16)
 })
+rooms.core.reactor = fixtures.find(f => f.type === 'reactor')
 room('forge', 'Forge', '#ffac57', 16, 256, 176, 144, (put, spot) => {
   for (const y of [48,100]) for (const x of [44,132]) {
     put('anvil', x, y, 48, 18)

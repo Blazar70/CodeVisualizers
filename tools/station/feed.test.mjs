@@ -42,7 +42,13 @@ async function fixture(t) {
       await once(child, 'exit');
     }
     await Promise.allSettled(streams.map(stream => stream.cancel()));
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+    // Windows can hold the folder for a moment. maxRetries does not cover that (Node 22).
+    const started = Date.now();
+    for (;;) {
+      try { fs.rmSync(root, { recursive: true, force: true }); break; }
+      catch (e) { if (e.code !== 'EBUSY' || Date.now() - started > 5000) throw e; }
+      await delay(100);
+    }
   });
   // Run a private copy so page route tests need no files from the Station UI.
   fs.mkdirSync(path.join(root, 'tools/vscode'), { recursive: true });

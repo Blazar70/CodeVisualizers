@@ -237,32 +237,99 @@ export function propSprite(type,frame=0,look={}) {
     return finish()
   })
 }
-// Fuel gauge around the Core: forty segments, clockwise from the top, over a slow turning plate.
+// Fuel gauge on the Core's floor: forty segments, clockwise from the top.
 export const gaugeRamp={'#64ff96':'green','#ffbe47':'gold','#ff564e':'red'}
-export function reactorSprite(used,tone='steel',frame=0) {
-  const n=max(0,floor(used/2.5)), f=((floor(frame)%12)+12)%12
-  return cached(['reactor',n,tone,f].join(),()=>{
-    begin(108,88,54,44,.8)
+const GAUGE=.7
+export const gaugeCount=used=>max(0,min(40,floor(used/2.5)))
+export const gaugePoint=i=>{ const a=(i+.6)/40*TAU-Math.PI/2; return [cos(a)*38.6*GAUGE,sin(a)*30.9*GAUGE] }
+export function gaugeSprite(used,tone='steel') {
+  const n=gaugeCount(used)
+  return cached(['gauge',n,tone].join(),()=>{
+    begin(108,88,54,44,GAUGE)
     const k=S[tone], ring=(a,b,r,o)=>form((X,Y)=>{ const d=hypot(X/a,Y/(a*.8)); return d<=1 && d>b },-a,-a*.8,2*a,1.6*a,r,o)
-    ring(50,.9,S.steel); ring(45,.985,S.coal,{flat:0})
-    ring(44.4,.76,S.coal,{flat:1})
-    form((X,Y)=>{
-      const d=hypot(X/42.6,Y/34); if (d>1 || d<.82) return false
+    ring(50,.88,S.steel); ring(45,.985,S.coal,{flat:0})
+    ring(44.4,.74,S.coal,{flat:1})
+    for (const on of [true,false]) form((X,Y)=>{
+      const d=hypot(X/43,Y/34.4); if (d>.99 || d<.8) return false
       const a=((atan2(Y/.8,X)+Math.PI/2+TAU)%TAU)/TAU*40
-      return a<n && a%1>.18
-    },-43,-34.4,86,69,k,{p:3,b:.08,edge:false})
+      return a<n===on && a%1>.2
+    },-43,-34.4,86,69,on?k:S.dark,on?{p:3,b:.12,edge:false}:{flat:2,edge:false})
+    ring(33.4,0,S.dark,{p:4,b:-.14})
+    // Grille plates under the reactor, lit from below.
+    for (let i=0;i<12;i++) {
+      const a=i*TAU/12, c=cos(a), s=sin(a)
+      line(k[1],[c*20,s*16],[c*31,s*24.8])
+      fill(c*29-1,s*23.2-.7,2,1.5,k[3])
+    }
+    ring(32,.955,k,{flat:2,edge:false}); ring(25,.93,k,{flat:3,edge:false})
+    for (const [x,y,r] of [[0,16,20],[-22,0,20],[22,0,20],[0,-12,18]]) glow(x,y,r,k[3],.34)
+    return finish()
+  })
+}
+// A bright point that runs along the filled part of the gauge.
+export function sweepSprite(tone) {
+  return cached('sweep'+tone,()=>{
+    begin(12,10,6,5)
+    oval(0,0,2.6,2,S[tone],{flat:4,edge:false}); fill(-1,-.5,2,1,'#ffffff')
+    glow(0,0,9,S[tone][4],.7)
+    return finish(false)
+  })
+}
+// The reactor: an orb of plasma held between three claws, a ring turning round it.
+export const REACTOR_FRAMES=24
+export function reactorSprite(tone='steel',frame=0) {
+  const f=((floor(frame)%REACTOR_FRAMES)+REACTOR_FRAMES)%REACTOR_FRAMES, t=f/REACTOR_FRAMES
+  return cached(['reactor',tone,f].join(),()=>{
+    begin(64,68,32,54)
+    const k=tone==='steel'?[S.dark[0],...S.dark.slice(0,5)]:S[tone], y=-25+wave(t)*1.1, R=11+wave(t,2)*.35
+    oval(0,1.6,19,10.4,S.dark,{b:-.1}); oval(0,0,18.4,10,S.steel,{b:-.04}); oval(0,-1.6,14.6,7.8,S.dark)
+    oval(0,-3,12.4,6.4,S.steel,{b:.04}); oval(0,-3.8,9.4,4.6,k,{flat:2}); oval(0,-3.8,6.4,3,k,{flat:4,edge:false}); oval(0,-3.8,3.4,1.5,k,{flat:5,edge:false})
+    for (let i=0;i<8;i++) { const a=i*TAU/8+.4; fill(cos(a)*16.4-.7,sin(a)*8.6-.6,1.5,1.2,(i+floor(t*16))%4===0?'#ffffff':k[3]) }
+    // Light rising from the base to the orb.
+    form((X,Y)=>abs(X)<2.2+abs(Y+14)*.24+wave(t,3,Y*.09)*.6,-7,y+R-1,14,-5-(y+R-1),k,{flat:3,edge:false,clip:(X,Y)=>((X*2|0)+(Y*2|0))%2===0})
+    form((X,Y)=>abs(X)<1+wave(t,3,Y*.12)*.4,-3,y+R-1,6,-4-(y+R-1),k,{flat:5,edge:false})
+    // The rear claw stands behind the orb.
+    limb(0,-7,0,-12,1.5,S.steel,{b:-.2})
+    const orbit=(front,rx,ry,tilt,at,n)=>{
+      for (let i=0;i<72;i++) {
+        const a=i/72*TAU; if ((sin(a)>0)!==front) continue
+        const u=cos(a)*rx, v=sin(a)*ry, X=u*cos(tilt)-v*sin(tilt), Y=u*sin(tilt)+v*cos(tilt)
+        fill(X-.6,y+Y-.6,1.5,1.5,front?S.steel[1]:S.dark[2])
+      }
+      for (let i=0;i<n;i++) {
+        const a=(i/n+t*at)*TAU; if ((sin(a)>0)!==front) continue
+        const u=cos(a)*rx, v=sin(a)*ry, X=u*cos(tilt)-v*sin(tilt), Y=u*sin(tilt)+v*cos(tilt)
+        oval(X,y+Y,1.9,1.7,k,{flat:4}); fill(X-.5,y+Y-.7,1,1,'#ffffff')
+      }
+    }
+    orbit(false,16.6,4.8,-.32,1,2)
+    oval(0,y,R+1.6,R+1.6,k,{flat:2,edge:false}); oval(0,y,R,R,k,{b:.1,edge:false})
+    // Plasma bands drift across the orb, brightest in the middle.
     form((X,Y)=>{
-      const d=hypot(X/42.6,Y/34); if (d>.99 || d<.83) return false
-      const a=((atan2(Y/.8,X)+Math.PI/2+TAU)%TAU)/TAU*40
-      return a>=n && a%1>.18
-    },-43,-34.4,86,69,S.dark,{flat:2,edge:false})
-    ring(33,0,S.dark,{p:4,b:-.12}); ring(31,.965,k,{flat:2,edge:false})
-    form((X,Y)=>{ // three arms sweep round under the glass
-      const d=hypot(X/30,Y/24), a=((atan2(Y/.8,X)-f/12*TAU/3+d*1.6)%(TAU/3)+TAU)%(TAU/3)
-      return d<.96 && d>.42 && a<.55
-    },-30,-24,60,48,k,{flat:1,edge:false})
-    ring(12.6,0,k,{b:-.1}); ring(9,0,k,{b:.16+.06*sin(f/12*TAU)})
-    glow(0,0,44,k[3],.5)
+      const d=hypot(X,Y-y)/R; if (d>.94) return false
+      return sin((Y-y)*.62+sin(X*.34+t*TAU)*1.7+X*.12)>.62
+    },-R,y-R,R*2,R*2,k,{flat:4,edge:false})
+    oval(-.6,y-.6,R*.56,R*.54,k,{flat:4,edge:false}); oval(-.6,y-.8,R*.36,R*.34,k,{flat:5,edge:false}); if (tone!=='steel') oval(-.6,y-.8,R*.2,R*.19,['#ffffff','#ffffff','#ffffff','#ffffff','#ffffff','#ffffff'],{flat:3,edge:false})
+    fill(-6.4,y-7,2.4,1.2,'#ffffff'); fill(-7.6,y-5.4,1.2,2,'#ffffff')
+    orbit(true,16.6,4.8,-.32,1,2)
+    for (const s of [-1,1]) {
+      limb(s*14,-2,s*20,-13,2.5,S.steel,{b:-s*.08}); limb(s*20,-13,s*20.4,-29,2.2,S.steel,{b:-s*.08}); limb(s*20.4,-29,s*13.6,-39,1.8,S.steel,{b:-s*.08})
+      oval(s*20,-13,3,3,S.dark,{b:.12}); fill(s*20-.8,-13.8,1.6,1.6,k[4])
+      box(s*20.3-2.6,-25,5.2,3,.6,S.gold)
+      oval(s*13,-39.6,2.4,2.4,k,{flat:4}); fill(s*13-.6,-40.4,1.2,1.2,'#ffffff')
+      // A spark jumps from the tip now and then, left and right in turn.
+      const m=(f+(s>0?12:0))%24
+      if (m<4) {
+        const j=m%2?1.6:-1.6
+        line(m%2?'#ffffff':k[5],[s*12.4,-38.6],[s*10+j,-36.4],[s*10.4-j,y-R+1],[s*6,y-R+3])
+        glow(s*11,-36,12,k[4],.7)
+      }
+    }
+    for (let i=0;i<6;i++) { // motes
+      const u=(t+i/6)%1, X=sin(i*2.4+u*3)*(9+i%3*3)
+      if (u<.9) fill(X,-8-38*u,u<.6?1.4:.8,u<.6?1.4:.8,k[u<.5?5:4])
+    }
+    glow(0,y,40,k[3],.6+wave(t)*.07); glow(0,y,15,k[4],.3); glow(0,-3,20,k[3],.4)
     return finish()
   })
 }
