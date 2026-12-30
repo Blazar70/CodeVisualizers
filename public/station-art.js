@@ -290,9 +290,10 @@ export function renderer(screen) {
       if (a.ask) label(ctx,x,y,'NEEDS YOU','#ffca65',12,taken)
       if (now<a.speechUntil) label(ctx,x,y-4,speech(a.message),'#e3f5ed',12,taken,'speech')
     }
-    // Someone repairing a motor stands in front of its readout.
+    // Someone repairing a motor stands in front of its readout, and someone who
+    // needs the user in front of the Lounge sign.
     ctx.imageSmoothingEnabled=z<2
-    for (const {m,x,y,agent} of sprites) if (agent?.room===rooms.engine)
+    for (const {m,x,y,agent} of sprites) if (agent?.room===rooms.engine || agent?.ask)
       ctx.drawImage(m.image,ox+x*z,oy+y*z,m.w*z,m.h*z)
     const priority=a=>a===hover || a.id===follow
     for (const a of robots.sort((a,b)=>priority(b)-priority(a))) {
