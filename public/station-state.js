@@ -40,6 +40,17 @@ function isCheck(cmd) {
   return (cmd || '').replace(/"(?:\\.|[^"\\])*"|'[^']*'/g,'_').split(/&&|[;|]/).some(part=>
     checkCommands.some(pattern=>pattern.test(part.trim())))
 }
+// A successful shell result only vouches for the final command and its && prerequisites.
+function celebrate(world,command,now) {
+  const tail=command.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g,'_').split(/\|\||[;|]/).at(-1)
+  for (const part of tail.split('&&')) {
+    const cmd=stripSetup(part)
+    if (/^git (?:-C \S+ )?(?:commit|merge)(?: |$)/i.test(cmd) &&
+        !/ --(?:dry-run|abort|quit|help)(?: |$)/.test(cmd) && now-world.launch>=5000) world.launch=now
+    if (/^(?:npm (?:run )?test|cargo test|node (?:-\S+ )*--test|(?:(?:npx|python3? -m|pnpm exec) )?(?:vitest|jest|playwright test|pytest|tsc))(?: |$)/i.test(cmd) &&
+        now-world.passed>=5000) world.passed=now
+  }
+}
 export const elapsed = ms => {
   const sec = Math.max(0,Math.floor(ms / 1000))
   return sec < 60 ? sec+'s' : Math.floor(sec / 60)+'m '+String(sec % 60).padStart(2,'0')+'s'
@@ -52,6 +63,8 @@ export class Station {
   finished = []
   limits = new Map()
   pulses = []
+  launch = -Infinity
+  passed = -Infinity
   revision = 0
   seen = new Map()
   get failures() { return this.finished.filter(p=>p.unseen) }
@@ -162,7 +175,7 @@ export class Station {
       // A reconnect replaces the entire snapshot, including jobs gone while offline.
       const prior = this.failures
       for (const [id,t] of this.seen) if (now-t>recent) this.seen.delete(id)
-      Object.assign(this,new Station(),{seen:this.seen,revision:this.revision+1})
+      Object.assign(this,new Station(),{seen:this.seen,revision:this.revision+1,launch:this.launch,passed:this.passed})
       for (const event of e.events) this.ingest({...event,r:1},now)
       // History may have rolled past an unacknowledged failure while offline.
       for (const p of prior) if (!this.failures.some(f=>f.id===p.id) &&
@@ -207,6 +220,7 @@ export class Station {
       const command = p?.command || normalize(e.cmd)
       const successes = session.successes
       if (!error && !e.pending && command) {
+        if (!e.r && p && (e.k==='result' || e.status==='completed')) celebrate(this,command,now)
         successes.set(command,Math.max(t,successes.get(command) ?? -Infinity))
         for (const f of this.failures) if (f.s===s && f.command===command && t>=f.end) this.clear(f)
       }

@@ -26,13 +26,18 @@ function playwright() {
 const {chromium}=playwright()
 const server=createServer((req,res)=>{
   const name=new URL(req.url,'http://localhost').pathname.slice(1)
-  if (!(name==='chat-size.js' || /^station(?:-[a-z]+)?\.(html|js)$/.test(name)) || !existsSync(join(root,name))) {
+  if (name==='api/open') return res.end(JSON.stringify({open:'browser'}))
+  if (!(['chat-size.js','open-in.js'].includes(name) || /^station(?:-[a-z]+)?\.(html|js)$/.test(name)) || !existsSync(join(root,name))) {
     res.writeHead(404).end()
     return
   }
   let src=readFileSync(join(root,name),'utf8')
   // Only the test page exposes the simulation. Sample every frame, including corridor crossings.
-  if (name==='station.js') src+='\nwindow.stationTest={world,cam,ingest};'
+  if (name==='station.js') {
+    src=src.replace('const work=performance.now()-start',
+      'const work=performance.now()-start; stationTest.samples?.push({work,stamp,low})')
+    src+='\nwindow.stationTest={world,cam,ingest};'
+  }
   res.setHeader('Content-Type',(name.endsWith('.js')?'text/javascript':'text/html')+'; charset=utf-8')
   res.end(src)
 })
@@ -86,7 +91,7 @@ async function interactions(page,compact) {
   await rows.first().hover()
   await rows.first().focus()
   await page.evaluate(()=>stationTest.ingest({k:'prompt',s:'ask',t:Date.now()}))
-  await page.waitForFunction(()=>document.querySelector('#agentsBody .row .data > .sub').textContent==='Thinking')
+  await page.waitForFunction(()=>document.querySelector('#agentsBody .row .agentStatus > .sub').textContent==='Thinking')
   assert.equal((await order())[0],'ask')
   assert.ok(await rows.first().evaluate(el=>el===document.activeElement))
   await page.mouse.move(10,10)
@@ -127,6 +132,33 @@ async function interactions(page,compact) {
   await page.keyboard.press('Enter')
   assert.match(await detail.textContent(),/Running/)
 }
+async function lights(page) {
+  for (const level of ['full','low']) {
+    await page.locator('[popovertarget=settings]').click()
+    await page.locator('#effects button[value='+level+']').click()
+    await page.keyboard.press('Escape')
+    await page.reload()
+    await page.waitForSelector('#effects button[value='+level+'][aria-pressed=true]',{state:'attached'})
+    await page.waitForFunction(()=>window.stationTest && document.querySelector('#agentsBody p'))
+    const [empty,occupied]=await page.evaluate(async()=>{
+      const {cam,ingest}=stationTest, canvas=document.querySelector('#world')
+      // The very same patch of Archive floor, away from the first rack and the robot.
+      function brightness() {
+        const x=Math.round(canvas.width/2-cam.x*cam.z)+Math.round(87*cam.z)
+        const y=Math.round(canvas.height/2-cam.y*cam.z)+Math.round(123*cam.z)
+        const data=canvas.getContext('2d').getImageData(x,y,Math.round(86*cam.z),Math.round(20*cam.z)).data
+        let sum=0
+        for (let i=0;i<data.length;i+=4) sum+=.2126*data[i]+.7152*data[i+1]+.0722*data[i+2]
+        return sum*4/data.length
+      }
+      const empty=brightness()
+      ingest({k:'batch',events:[{k:'tool',s:'read',cat:'read',id:'read',t:Date.now()}]})
+      await new Promise(resolve=>setTimeout(resolve,1250))
+      return [empty,brightness()]
+    })
+    assert.ok(occupied>empty*1.15,level+' Archive luminance '+empty+' → '+occupied)
+  }
+}
 async function check(browser,width,height,mode) {
   const page=await browser.newPage({viewport:{width,height},colorScheme:'dark'})
   const errors=[]
@@ -139,6 +171,22 @@ async function check(browser,width,height,mode) {
     const counts=await page.evaluate(()=>[stationTest.world.crew.size,stationTest.world.processes.size])
     assert.deepEqual(counts,mode==='busy'?[12,20]:mode==='empty'?[0,0]:[6,3])
     await page.screenshot({path:join(out,(mode||'demo')+'-'+width+'.png')})
+    if (mode==='busy' && width===1400) {
+      const rows=await page.locator('#agentsBody').evaluate(body=>{
+        const bounds=body.getBoundingClientRect()
+        return [...body.querySelectorAll('.row')].filter(el=>{
+          const rect=el.getBoundingClientRect()
+          return rect.top>=bounds.top && rect.bottom<=bounds.bottom+.5
+        }).length
+      })
+      assert.ok(rows>=4,'Only '+rows+' whole agent rows')
+      const point=await page.evaluate(()=>{
+        const {cam}=stationTest, b=document.querySelector('#world').getBoundingClientRect()
+        return [b.left+b.width/2+(336-cam.x)*cam.z,b.top+b.height/2+(170-cam.y)*cam.z]
+      })
+      await page.mouse.move(...point)
+      await page.waitForFunction(()=>document.querySelector('#world').title.includes('Claude weekly limit · 63%'))
+    }
     const sample=await page.evaluate(async mode=>{
       const {world,ingest}=stationTest
       const {walkable,fixtures}=await import('/station-map.js')
@@ -169,19 +217,30 @@ async function check(browser,width,height,mode) {
     },mode)
     assert.ok(sample[0]>0)
     console.log(width+'×'+height,mode||'demo',sample[0]+' frames, median '+sample[1]+' ms, p95 '+sample[2]+' ms')
-    if (mode==='empty') await interactions(page,width<900)
+    if (mode==='empty') {
+      await interactions(page,width<900)
+      if (width===1400) await lights(page)
+    }
     if (!mode) {
       if (width<900) await page.locator('#agents .tab').click()
       assert.match(await page.locator('#totals').textContent(),/20,437 tokens.*\$1\.37.*Claude only/)
       assert.equal(await page.locator('#agentsBody .row').filter({hasText:'Build star-chart'}).locator('.usage').innerText(),'6,842 tokens · $0.83')
       assert.equal(await page.locator('#agentsBody .row').filter({hasText:'Build orbital-ui'}).locator('.usage').innerText(),'9,316 tokens')
       assert.equal(await page.locator('#agentsBody .chatRow:visible').count(),3)
+      const bar=page.locator('#agentsBody .row').filter({hasText:'Build star-chart'}).locator('.chatRow')
+      assert.equal(await bar.innerText(),'')
+      assert.match(await bar.getAttribute('title'),/Working/)
+      assert.equal(await page.locator('#limitsBody .chatNote').isVisible(),false)
       assert.equal(await page.locator('#agentsBody .row').filter({hasText:'Build telemetry'}).locator('.chatRow').innerText(),'Clear now')
       assert.equal(await page.locator('#limitsBody .chatProject').textContent(),'orbital-ui')
       const helper=page.locator('#agentsBody .row').filter({hasText:'Indexer'})
       assert.equal(await helper.locator('.sessionMeta').isVisible(),false)
       assert.equal(await helper.locator('.chatRow').isVisible(),false)
       assert.equal(await helper.locator('.data > :visible').count(),2)
+      if (width===1400) {
+        await page.locator('#agentsBody button').filter({hasText:'Build telemetry'}).click()
+        await page.locator('#limitsBody .chatNote').waitFor({state:'visible'})
+      }
       await page.locator('#agentsBody button').filter({hasText:'Build orbital-ui'}).click()
       await page.waitForFunction(()=>!document.getElementById('stop').hidden)
       if (width<900) await page.locator('#code .tab').click()
@@ -199,12 +258,35 @@ async function check(browser,width,height,mode) {
     assert.deepEqual(errors,[])
   } finally { await page.close() }
 }
+async function measure(browser,level) {
+  const page=await browser.newPage({viewport:{width:1400,height:900},colorScheme:'dark'})
+  try {
+    await page.addInitScript(value=>localStorage.setItem('station-effects',value),level)
+    await page.goto(origin+'/station.html?demo=busy&seed=42')
+    await page.waitForFunction(()=>window.stationTest && document.querySelector('#agentsBody .row'))
+    const frames=await page.evaluate(async()=>{
+      await new Promise(resolve=>setTimeout(resolve,500))
+      stationTest.samples=[]
+      stationTest.ingest({k:'tool',s:'b',cat:'read',id:'walk',t:Date.now()})
+      await new Promise(resolve=>setTimeout(resolve,5500))
+      return stationTest.samples
+    })
+    assert.ok(frames.length>20,'Missing frame work samples')
+    assert.ok(frames.every(f=>f.low===(level==='low')),'Effect level changed during measurement')
+    const work=frames.map(f=>f.work).sort((a,b)=>a-b)
+    const median=(work[work.length>>1]+work[(work.length-1)>>1])/2
+    console.log('Busy 1400×900 '+level+': '+work.length+' draws, work median '+median.toFixed(2)+' ms, p95 '+work[Math.floor(work.length*.95)].toFixed(2)+' ms')
+    assert.ok(median<6,level+' median frame work '+median+' ms')
+  } finally { await page.close() }
+}
 let browser
 try {
   browser=await chromium.launch(existsSync(chromium.executablePath())?{}:{channel:'chrome'})
-  for (const [width,height] of [[1400,900],[600,800]]) {
-    for (const mode of ['','busy','empty']) await check(browser,width,height,mode)
-  }
+  const queue=[[1400,900],[600,800]].flatMap(size=>['empty','','busy'].map(mode=>[...size,mode]))
+  await Promise.all(Array.from({length:3},async()=>{
+    while (queue.length) await check(browser,...queue.shift())
+  }))
+  for (const level of ['full','low']) await measure(browser,level)
 } finally {
   await browser?.close()
   server.close()

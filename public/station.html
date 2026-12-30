@@ -26,9 +26,10 @@ h1 svg {width:32px;height:32px;color:var(--green);filter:drop-shadow(0 0 6px #55
 .tools button,.expand,.close {display:flex;align-items:center;justify-content:center;gap:7px;min-width:32px;height:32px;padding:0 8px;border:1px solid var(--line);border-radius:4px}
 .tools button {color:#c9e8da}
 #settings {inset:50px 12px auto auto;margin:0;padding:14px;background:#0a171a;color:var(--green);border:1px solid #446e5d;border-radius:4px;box-shadow:0 8px 22px #0009;max-width:calc(100vw - 24px)}
-#openIn button {margin:9px 6px 6px 0;border:1px solid #446e5d;border-radius:4px;padding:6px 10px;color:var(--text)}
-#openIn button[aria-pressed=true] {background:var(--green);color:var(--ink)}
-#openIn small {display:block;color:var(--soft)}
+#settings [role=group] button {margin:9px 6px 6px 0;border:1px solid #446e5d;border-radius:4px;padding:6px 10px;color:var(--text)}
+#settings button[aria-pressed=true] {background:var(--green);color:var(--ink)}
+#settings small {display:block;color:var(--soft);max-width:240px}
+#effects {padding-bottom:10px}
 #settings [role=switch] {display:flex;justify-content:space-between;align-items:center;width:100%;min-width:190px;margin-bottom:10px;color:var(--text)}
 #settings [role=switch]:after {content:'';width:32px;height:18px;border-radius:10px;background:radial-gradient(circle at 9px 50%,white 6px,transparent 7px) #39504d}
 #settings [aria-checked=true]:after {background:radial-gradient(circle at 23px 50%,var(--ink) 6px,transparent 7px) var(--green)}
@@ -53,7 +54,7 @@ main {position:fixed;inset:58px var(--rail) 0 0;overflow:hidden}
 aside {position:fixed;inset:58px 0 0 auto;width:var(--rail);background:#091516;border-left:1px solid var(--line);display:flex;flex-direction:column;overflow:auto}
 section {display:flex;flex-direction:column;min-height:38px;flex:none}
 section.open {flex:1 1 0;min-height:120px}
-#agents.open {flex:1.95 1 0}
+#agents.open {flex:1.95 1 0;min-height:284px}
 #code.open {flex:1.4 1 0}
 #limits.open {flex:0 0 auto;min-height:auto;max-height:43vh}
 .heading {flex:none;background:var(--bar);border-block:1px solid var(--line);color:var(--green);height:38px}
@@ -66,7 +67,9 @@ section.open {flex:1 1 0;min-height:120px}
 section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!important}
 .row {width:100%;gap:10px;min-height:33px;padding:6px 13px;text-align:left;border-bottom:1px solid #1c2f30}
 .row .dot {margin:0 3px}
-#agents .row {padding-block:4px}
+#agents .row {padding-block:4px;position:relative}
+#agents .row time {position:absolute;top:4px;right:13px}
+#agents .data > span {padding-right:60px}
 .data {min-width:0;flex:1}
 .data span,.file span,.foot span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .data .sub,.muted,time {color:var(--soft);font-size:12px}
@@ -77,9 +80,14 @@ section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!im
 .chatRow,.chatBlock {--tone:var(--green);font-size:12px}
 [data-level="1"] {--tone:#ffda84}
 [data-level="2"] {--tone:#ff9d82}
-.chatRow {display:flex;align-items:center;gap:7px;color:var(--tone)}
-.chatRow .chatTrack {flex:1;min-width:22px;max-width:58px}
-.chatRow span,.sessionMeta .usage {white-space:normal}
+.agentStatus,.chatRow {display:flex;align-items:center;gap:6px}
+.agentStatus .sub {flex:1;min-width:44px}
+.chatRow {color:var(--tone);min-width:0}
+.chatRow[data-level="1"] {font-size:11px}
+.chatRow .chatTrack {flex:none;width:28px}
+.chatRow span:empty {display:none}
+.chatRow:has(span:empty) .chatTrack {width:58px}
+.chatBlock:not([data-level="2"]) .chatNote {display:none}
 .chatTrack {height:5px;background:#263d39;border-radius:2px;overflow:hidden}
 .chatTrack i {display:block;height:100%;background:var(--tone)}
 .chatBlock {padding:8px 13px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:1fr auto;gap:4px 10px}
@@ -181,6 +189,10 @@ dialog .content {max-height:calc(86vh - 42px)}
 <div id="settings" popover>
   <button role="switch" aria-checked="false" id="alerts">Desktop alerts</button>
   <button role="switch" aria-checked="false" id="chime">Chime</button>
+  Effects<div id="effects" role="group" aria-label="Effects">
+    <button value="full" aria-pressed="true">Full</button><button value="low" aria-pressed="false">Low</button>
+    <small id="autoLow" role="status" hidden>Switched to Low because frames took over 12 ms. You can switch back to Full.</small>
+  </div>
   Open in<div id="openIn"></div>
 </div>
 <main>

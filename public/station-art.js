@@ -1,16 +1,11 @@
 import { W, H, rooms, fixtures, links } from './station-map.js'
 import { elapsed, name } from './station-state.js'
+import { canvas, lighting, paint, space } from './station-light.js'
+export { paint }
 
-const ink = '#080e1b', iron = '#27374a', steel = '#577187', light = '#a3b9bf'
+const ink = '#080e1b', iron = '#303b4a', steel = '#697b8f', light = '#a3b9bf'
 const amber = '#ffb04a', ice = '#70eaff', lime = '#7bff91'
 const round = Math.round, sin = Math.sin, cos = Math.cos
-export const paint = a => a.session.tool === 'codex' ? '#52eaff' : '#ff896e'
-function canvas(w,h) {
-  const c = document.createElement('canvas')
-  c.width = w
-  c.height = h
-  return c
-}
 function rng(seed) {
   return () => ((seed = (Math.imul(1664525,seed)+1013904223)>>>0)/4294967296)
 }
@@ -37,29 +32,10 @@ function rim(x,y,w,h,fill,edge=steel,border=ink) {
   box(x+1,y+h-1,w-1,1,'#00000060')
   box(x+w-1,y+1,1,h-1,'#00000050')
 }
-const halos = new Map()
-function glow(x,y,r,color,alpha=.5) {
-  if (!halos.has(color)) {
-    const img = canvas(96,96), ctx = img.getContext('2d')
-    const gradient = ctx.createRadialGradient(48,48,0,48,48,48)
-    gradient.addColorStop(0,color)
-    gradient.addColorStop(.32,color+'77')
-    gradient.addColorStop(1,color+'00')
-    ctx.fillStyle = gradient
-    ctx.fillRect(0,0,96,96)
-    halos.set(color,img)
-  }
-  c.globalCompositeOperation = 'lighter'
-  c.globalAlpha = alpha
-  c.drawImage(halos.get(color),round(x-r),round(y-r),2*r,2*r)
-  c.globalAlpha = 1
-  c.globalCompositeOperation = 'source-over'
-}
 function lamp(x,y,color,w=4) {
   box(x-1,y-1,w+2,4,ink)
   box(x,y,w,2,color)
   box(x+1,y,w-2,1,'#fffedc')
-  glow(x+w/2,y,12,color,.58)
 }
 function pipe(x,y,len,vertical,metal=steel) {
   const rect = (a,b,w,h,col) => vertical ? box(x+b,y+a,h,w,col) : box(x+a,y+b,w,h,col)
@@ -97,9 +73,7 @@ function bridge(l) {
     rect(-4,side*10,n+8,2,side>0?'#e28a4d':'#52b6d2')
     rect(-4,side*16,n+8,1,side>0?'#b76f97':'#9f8add')
     for (let i=5;i<n;i+=15) {
-      const px = v?x+side*13:x+i, py = v?y+i:y+side*13
       rect(i-1,side*13-1,3,2,'#fff1da')
-      glow(px,py,10,side>0?amber:ice,.75)
     }
     for (let i=2;i<n;i+=13) rect(i,side*7,3,1,side>0?'#ffc678':'#90ffe2')
   }
@@ -130,10 +104,8 @@ function detail(r) {
       const a=i*Math.PI/20
       const px=cx+round(38*cos(a)), py=cy+round(31*sin(a))
       box(px-2,py-2,5,5,ink)
-      box(px-1,py-1,3,3,i%4?steel:k)
-      if (!(i%4)) glow(px,py,13,k,.78)
+      box(px-1,py-1,3,3,steel)
     }
-    glow(cx,cy,87,'#2aff73',.32)
   }
   if (id==='hangar') {
     for (const s of [-1,1]) {
@@ -147,7 +119,6 @@ function detail(r) {
     for (const f of fixtures.filter(f=>f.room===r)) {
       pipe(f.x-6,f.y-19,24,true,'#627185')
       pipe(f.x+2,f.y-19,24,true,'#94705c')
-      glow(f.x,f.y,39,k,.21)
     }
     for (let j=30;j<h-16;j+=7) {
       for (const s of [-1,1]) box(cx+s*(id==='archive'?23:13),y+j,1,4,'#82d7ea80')
@@ -169,12 +140,10 @@ function detail(r) {
       oval(cx,cy+8,66-i,42-i,['#191622','#ad6643','#e99c58','#642e31','#a95336','#53262d','#53262d'][i])
     }
     for (const s of [-1,1]) {
-      glow(cx+s*69,cy,65,'#ff7424',.41)
-      for (let j=0;j<3;j++) lamp(cx+s*80-3,y+61+j*17,amber,6)
+      for (let j=0;j<3;j++) lamp(cx+s*80-3,y+61+j*17,k,6)
       pipe(cx+s*74,y+102,20,true,'#965338')
       vent(cx+s*63-7,y+107,14,11)
     }
-    glow(cx,cy+8,62,amber,.24)
   }
   for (const dx of [11,w-20]) {
     for (const dy of [9,h-17]) {
@@ -186,7 +155,6 @@ function detail(r) {
 }
 function hull(r,rand) {
   const {x,y,w,h,color:k} = r
-  const dark = r.id === 'lounge' || r.id === 'forge'
   // A stepped pressure hull, then an inset deck and a tall service wall.
   for (const [d,col] of [[-7,'#111626'],[-5,'#344258'],[-4,ink],[-2,steel],[0,iron],[3,ink],[6,'#475568'],[8,ink]]) {
     const cut = 8
@@ -199,8 +167,8 @@ function hull(r,rand) {
   }
   for (let j=y+10;j<y+h-10;j+=16) for (let i=x+10;i<x+w-10;i+=16) {
     const a = Math.min(16,x+w-10-i), b = Math.min(16,y+h-10-j)
-    box(i,j,a,b,dark?'#32282b':'#1c2635')
-    box(i,j,a-1,b-1,dark?'#534544':'#344152')
+    box(i,j,a,b,'#1c2635')
+    box(i,j,a-1,b-1,'#414954')
     box(i,j,a-1,1,'#bcd4df33')
     box(i+1,j+1,a-2,b-2,['#00031022','#10142323','#f9fdee06','#00000000'][Math.floor(rand()*4)])
     for (let t=0;t<6;t++) box(i+rand()*(a-2),j+rand()*(b-2),1,1,rand()<.5?'#c1e0f325':'#05051144')
@@ -217,7 +185,6 @@ function hull(r,rand) {
       rim(side-1,j,8,13,iron)
       box(side+1,j+2,4,7,ink)
       box(side+2,j+3,2,5,k)
-      glow(side+3,j+5,14,k,.45)
     }
   }
   pipe(x+8,y+1,w-16,false)
@@ -229,7 +196,6 @@ function hull(r,rand) {
     if (rand()<.52) {
       box(i+2,y+2+8,9,6,ink)
       for (let t=0;t<5;t++) box(i+3+rand()*6,y+11+rand()*3,2,1,k)
-      glow(i+6,y+13,13,k,.3)
     } else vent(i+2,y+9,9,8)
     if ((i-x-11)%48===0) {
       lamp(i+1,y+19,k,10)
@@ -251,7 +217,6 @@ function hull(r,rand) {
       rect(-1,b,3,2,'#ecfff8')
     }
   }
-  glow(x+w/2,y+48,88,k,.11)
 }
 function dish(x,y,k) {
   pipe(x-2,y-1,14,true)
@@ -289,7 +254,6 @@ function fixture(f) {
       box(x+i+1,y-3,2,2,i>0?ink:'#ed454c')
     }
     for (let i=0;i<9;i++) oval(x-5+(i%3)*4,y-6+Math.floor(i/3)*5,1,1,[amber,'#ff726d',ice][i%3])
-    glow(x,y,36,lime,.2)
     return
   }
   if (type==='motor') {
@@ -311,7 +275,6 @@ function fixture(f) {
       rim(x-r-1,y+j,w+2,3,iron,light)
       if(j===-10) lamp(x-2,y+j,k)
     }
-    glow(x,y-4,21,k,.43)
     return
   }
   if (type==='crate') {
@@ -329,10 +292,9 @@ function fixture(f) {
       rim(left,y+j,w,7,ink)
       for (let i=3;i<w-3;i+=4) {
         box(left+i,y+j+1,3,5,'#356595')
-        box(left+i,y+j+2,2,3,(i+j)%3?k:'#bd9cff')
+        box(left+i,y+j+2,2,3,(i+j)%3?k:'#baddff')
       }
     }
-    glow(x,y-8,26,k,.4)
   } else if (type==='anvil') {
     rim(left+1,y-10,w-2,12,'#754235','#da9560')
     rim(x-10,y-17,20,16,ink,'#c36b47')
@@ -342,14 +304,12 @@ function fixture(f) {
     pipe(left+2,y-16,16,true)
     hazard(x-16,y+2,32)
     lamp(x+13,y-6,amber,6)
-    glow(x,y-9,31,'#ff691e',.84)
   } else if (type==='scope') {
     for (const dx of [-12,12]) {
       rim(x+dx-10,y-17,20,14,'#073241')
       for (let i=-8;i<8;i++) box(x+dx+i,y-10+sin(i*.8)*3,1,2,k)
       lamp(x+dx-3,y,k,6)
     }
-    glow(x,y-9,32,k,.4)
   } else if (type==='bar') {
     rim(left,y-11,w,12,'#904b33','#e7ab6c')
     for (let i=0;i<6;i++) {
@@ -363,8 +323,7 @@ function fixture(f) {
     oval(x,y-13,7,7,ink)
     oval(x,y-13,5,5,'#ff5888')
     oval(x,y-13,2,2,amber)
-    lamp(x-6,y-3,'#ff618b',12)
-    glow(x,y-9,27,'#ff4162',.55)
+    lamp(x-6,y-3,k,12)
   }
 }
 
@@ -464,7 +423,6 @@ function ship(x,y,k) {
     rim(px-3,y-7,7,12,'#b7c8d3')
     box(px-3,y+6,7,4,'#d15e48')
     lamp(px-3,y+17,k,7)
-    glow(px,y+21,16,k,.7)
   }
   for (const [rx,ry,col] of [[11,23,ink],[10,22,'#6a819c'],[8,21,'#cad5d4'],[6,16,'#edf5e6']]) oval(x,y-3,rx,ry,col)
   oval(x,y-9,7,10,iron)
@@ -472,22 +430,28 @@ function ship(x,y,k) {
   box(x-3,y-15,2,7,'#86ebff')
   box(x-8,y+6,17,4,'#da664a')
   rim(x-6,y+12,13,6,steel)
-  lamp(x-4,y+18,ice,9)
+  lamp(x-4,y+18,k,9)
 }
-function pedestal(x,y,k,lit,t,compact) {
+function reactor({used,color}) {
+  // Clockwise segments stay visible even when a robot stands on the central pad.
+  for (let i=0;i<40;i++) {
+    const a=i*Math.PI/20-Math.PI/2, x=336+round(38*cos(a)), y=240+round(31*sin(a))
+    box(x-1,y-1,3,3,i*2.5<used?color:'#39485a')
+    if (i*2.5<used) box(x-1,y-1,2,1,'#ffffde')
+  }
+}
+function pedestal(x,y,k,lit,compact) {
   if (compact) {
     oval(x,y,15,9,ink)
     oval(x,y,14,8,k)
-    oval(x,y,12,7,'#195546')
-    glow(x,y-5,23,k,lit?.53+.15*sin(t/240):.18)
+    oval(x,y,12,7,iron)
     return
   }
-  for (const [r,col] of [[22,ink],[20,steel],[19,iron],[16,k],[15,'#173b35'],[12,'#285949']]) oval(x,y,r,round(r*.6),col)
+  for (const [r,col] of [[22,ink],[20,steel],[19,iron],[16,k],[15,ink],[12,iron]]) oval(x,y,r,round(r*.6),col)
   for (let i=0;i<12;i++) {
     const angle = i*Math.PI/6
     box(x+18*cos(angle)-1,y+11*sin(angle)-1,3,2,i%3?k:light)
   }
-  glow(x,y-5,lit?40:21,k,lit?.73+.16*sin(t/240):.3)
   if (lit) {
     for (const side of [-1,1]) {
       rim(x+side*18-2,y-19,5,20,iron)
@@ -496,7 +460,7 @@ function pedestal(x,y,k,lit,t,compact) {
     }
     for (const dx of [-14,-10,9,13]) box(x+dx,y-26,2,26,k+'54')
     box(x-13,y-32,27,32,k+'16')
-    oval(x,y-1,10,5,'#9cff8b77')
+    oval(x,y-1,10,5,k+'77')
   }
 }
 function robot(a,t,selected) {
@@ -512,7 +476,6 @@ function robot(a,t,selected) {
     oval(x,y,12+d,5,'#c3ffb4')
     oval(x,y,10+d,4,iron)
   }
-  glow(x,b,main?24:14,k,.42)
   for (const s of [-1,1]) {
     const foot = x+s*(3+round(d/2)), lift = seated ? 3 : stride === (s>0?1:3)?3:0
     box(foot-2,b+2,5,8,ink)
@@ -565,11 +528,9 @@ function robot(a,t,selected) {
     if (id==='forge') {
       line(x+9,b-3,x+12,head-3-pulse,amber,2)
       box(x+9,head-5-pulse,8,4,light)
-      for (let i=0;i<7;i++) {
-        const f = (t/400+i/7)%1
-        box(x+10+sin(i*13)*f*15,b-9-f*17,2,2,i%2?amber:'#fff69e')
-      }
-      glow(x+11,b-9,15,amber,.65)
+      const f=t%800/800
+      if (f<.72) for (let i=0;i<7;i++)
+        box(x+10+sin(i*13)*f*23,b-9-f*(23+i*3)+30*f*f,2,2,i%2?amber:'#fff69e')
     } else if (id==='archive' || id==='comms') {
       rim(x-13,b-9,7,10,'#0f4563')
       box(x-12,b-8,5,6,id==='archive'?ice:lime)
@@ -583,13 +544,11 @@ function robot(a,t,selected) {
     } else if (id==='hangar') box(x+9,b-10,2,9,amber)
   }
 }
-function motor(p,t,now) {
-  if (!p.motor) return
+function motor(p,t,now,rotor) {
   const {x,y} = p.motor
   if (p.error) {
     oval(x,y-4,7,7,'#ce302d')
     lamp(x-3,y+5,'#ff6653',6)
-    glow(x,y-4,26,'#ff3221',.75)
     if (now>=p.smoke) return
     for (let i=0;i<6;i++) {
       const f = (t/1000+i/6)%1
@@ -597,12 +556,16 @@ function motor(p,t,now) {
     }
     return
   }
+  c.drawImage(rotor,x-9,y-12)
+}
+function spin(t) {
+  const x=9,y=12
+  c.clearRect(0,0,18,22)
   for (let i=0;i<4;i++) {
     const angle = t/220 + i*Math.PI/2
     line(x-1,y-5,x+round(cos(angle)*5)-1,y-5+round(sin(angle)*5),amber,2)
   }
-  lamp(x-3,y+5,lime,6)
-  glow(x,y-4,16,amber,.54)
+  lamp(x-3,y+5,rooms.engine.color,6)
 }
 const shorten = (text,n) => text.length>n ? text.slice(0,n-1)+'…' : text
 function speech(message) {
@@ -638,32 +601,89 @@ function label(ctx,x,y,text,k,size=12,taken,kind) {
   lines.forEach((line,i)=>ctx.fillText(line,round(x)+1,round(y-h/2)+size/2+5+i*(size+2)))
 }
 
+// Rasterize the tubes at screen resolution. Only rebuild a sign when its
+// lettering, hue or zoom tier changes, never blur the final text layer.
+function sign(ctx,state,x,y,size,text,low,taken) {
+  const k=state.lights.k, key=[text,k,size,low].join('/')
+  if (state.sign?.key!==key) {
+    const font='bold '+size+'px Consolas, monospace'
+    ctx.font=font
+    const half=Math.ceil(ctx.measureText(text).width/2)+12
+    const face=canvas(half*2,24), f=face.getContext('2d')
+    f.fillStyle='#050b18'
+    f.fillRect(0,0,half*2,24)
+    f.fillStyle=k
+    f.globalAlpha=.46
+    for (const end of [2,2*half-4]) f.fillRect(end,5,2,14)
+    f.font=font
+    f.textAlign='center'
+    f.textBaseline='middle'
+    f.globalAlpha=.86
+    f.fillStyle=k==='#ff564e'?'#ffab9e':k
+    f.fillText(text,half,13)
+    const tubes=canvas(half*2+20,44), g=tubes.getContext('2d')
+    g.font=font
+    g.textAlign='center'
+    g.textBaseline='middle'
+    g.fillStyle=g.shadowColor=k
+    if (!low) g.shadowBlur=6
+    for (const end of [12,2*half+6]) {
+      g.fillRect(end,15,2,14)
+      for (const dy of [13,29]) g.fillRect(end===12?end+2:end-9,dy,9,2)
+    }
+    g.fillText(text,half+10,23)
+    g.shadowBlur=0
+    g.fillStyle='#fff'
+    g.globalAlpha=.35
+    g.fillText(text,half+10,23)
+    state.sign={key,half,face,tubes}
+  }
+  const {half,face,tubes}=state.sign
+  taken.push({x,y,w:half*2,h:24})
+  ctx.drawImage(face,x-half,y-12)
+  ctx.globalAlpha=state.tube
+  ctx.drawImage(tubes,x-half-10,y-22)
+  ctx.globalAlpha=1
+}
+
 export function renderer(screen) {
   const ctx = screen.getContext('2d',{alpha:false}), rand = rng(444)
-  const deck = canvas(W,H)
-  const sky = canvas(256,192)
-  c=sky.getContext('2d')
-  box(0,0,256,192,'#070918')
-  glow(200,73,164,'#381441',.37)
-  glow(72,146,141,'#153762',.3)
+  const deck = canvas(W,H), equipment=canvas(W,H)
+  const background=space(rng(172))
   c=deck.getContext('2d')
   exterior(rand)
   links.forEach(bridge)
   for (const r of Object.values(rooms)) { hull(r,rand); detail(r) }
+  // Both floor reflections and cast shadows must stop behind the equipment.
+  c=equipment.getContext('2d')
   fixtures.forEach(fixture)
-  const stars = Array.from({length:650},()=>[rand(),rand(),rand()])
-  return (world,cam,now,reduce,follow,hover,selected,fitScale) => {
+  const light=lighting(deck)
+  const rotor=canvas(18,22), shuttles=new Map(), poses=new WeakMap()
+  // Reuse pixel sprites at deck resolution. Only the current pose of each robot
+  // is retained, so finished helpers and their sprites can be collected together.
+  function drawRobot(a,t,selected) {
+    if (a.room===rooms.forge && !a.path.length) return robot(a,t,selected)
+    const key=[a.dir,a.room.id,a.waiting,a.path.length?Math.floor(a.step/4)%4:-1,
+      sin(t/140)>0,selected,a.session.advice?.level,paint(a)].join('/')
+    let pose=poses.get(a)
+    if (pose?.key!==key) {
+      const image=pose?.image || canvas(48,48)
+      c=image.getContext('2d')
+      c.clearRect(0,0,48,48)
+      robot({...a,x:24,y:40},t,selected)
+      c=ctx
+      pose={image,key}
+      poses.set(a,pose)
+    }
+    ctx.drawImage(pose.image,round(a.x)-24,round(a.y)-40)
+  }
+  return (world,cam,now,reduce,follow,hover,selected,fitScale,low=false) => {
     const {width:w,height:h} = screen, z=cam.z, t=reduce?0:now%3600000
     const ox=round(w/2-cam.x*z), oy=round(h/2-cam.y*z)
     const visible=(x,y,r=40)=> x*z+ox>=-r*z && x*z+ox<=w+r*z && y*z+oy>=-r*z && y*z+oy<=h+r*z
     c=ctx
     ctx.imageSmoothingEnabled=false
-    ctx.drawImage(sky,0,0,w,h)
-    for (const [u,v,a] of stars) {
-      const x=((u*w+ox*.1+t*.0006*a)%w+w)%w, y=((v*h+oy*.1)%h+h)%h
-      box(x,y,a>.93?2:1,1,a>.9?'#d6dcff':a>.65?'#696789':'#30334c')
-      if (a>.985) { box(x,y-1,1,3,'#859bc9'); glow(x,y,6,ice,.24) }
-    }
+    background(ctx,ox,oy,t,low)
     ctx.save()
     ctx.translate(ox,oy)
     ctx.scale(z,z)
@@ -671,36 +691,56 @@ export function renderer(screen) {
     const sw=Math.min(W-left,Math.ceil(w/z)+2), sh=Math.min(H-top,Math.ceil(h/z)+2)
     if (sw>0 && sh>0) ctx.drawImage(deck,left,top,sw,sh,left,top,sw,sh)
     const crew=[...world.crew.values()]
-    const flights = crew.filter(a=>a.flight)
-    const hangar = rooms.hangar
-    if (!flights.length && visible(hangar.x+96,hangar.y+50)) ship(hangar.x+96,hangar.y+50,hangar.color)
+    const flights=crew.filter(a=>a.flight), ships=[]
+    if (!flights.length) {
+      const u=reduce?1:(now-world.launch)/1800
+      // Ascend, clear the hull, then restore the docked shuttle.
+      if (u<.7 || u>=1) ships.push({x:336,y:62-(u<1?round(220*u*u):0),k:rooms.hangar.color})
+    }
     for (const a of flights) {
-      const progress = a.leaving ? 1-a.flight/.55 : a.flight/.55
-      if (visible(a.x,a.y,160)) ship(a.x,a.y-23-round(progress*118),paint(a))
+      const progress=a.leaving ? 1-a.flight/.55 : a.flight/.55
+      ships.push({x:round(a.x),y:round(a.y)-23-round(progress*118),k:paint(a)})
     }
+    const jobs=world.machines
+    const frame=light.prepare(ctx,world,crew,jobs,now,low,reduce,ships)
+    if (sw>0 && sh>0) ctx.drawImage(equipment,left,top,sw,sh,left,top,sw,sh)
+    for (const {x,y,k} of ships) if (visible(x,y)) {
+      if (!shuttles.has(k)) {
+        const sprite=canvas(64,56)
+        c=sprite.getContext('2d')
+        ship(32,28,k)
+        shuttles.set(k,sprite)
+        c=ctx
+      }
+      ctx.drawImage(shuttles.get(k),x-32,y-28)
+    }
+    const {gauge}=frame
+    reactor(gauge)
     for (const {pad:{x,y}} of world.sessions.values()) {
-      if (visible(x,y)) pedestal(x,y,lime,crew.some(a=>a.x===x&&a.y===y),t,world.sessions.size>3)
+      if (visible(x,y)) pedestal(x,y,gauge.color,crew.some(a=>a.x===x&&a.y===y),world.sessions.size>3)
     }
-    if (!reduce) for (const {link:l,color,start} of world.pulses) {
-      if (!l || !visible(l.x,l.y,80)) continue
-      const u = (now-start)/880
-      const d = (l.a==='core'?u:1-u)*l.length
-      const x=l.x+(l.vertical?10:d), y=l.y+(l.vertical?d:10)
-      glow(x,y,19,color,.96)
+    for (const {x,y,color} of frame.pulses) {
       box(x-2,y-2,5,5,color)
       box(x-1,y-1,3,3,'#fffddf')
     }
-    const jobs = world.machines.filter(p=>visible(p.motor.x,p.motor.y,55))
-    for (const p of jobs) motor(p,t,now)
-    for (const a of crew.sort((a,b)=>a.y-b.y)) if (!a.flight && visible(a.x,a.y)) robot(a,t,a.id===follow)
+    if (jobs.length) {
+      c=rotor.getContext('2d')
+      spin(t)
+      c=ctx
+      for (const p of jobs) if (visible(p.motor.x,p.motor.y,55)) motor(p,t,now,rotor)
+    }
+    for (const a of crew.sort((a,b)=>a.y-b.y)) if (!a.flight && visible(a.x,a.y)) drawRobot(a,t,a.id===follow)
+    light.finish(ctx,frame,jobs,ships,t,low,reduce)
     ctx.restore()
-    if (!world.crew.size) box(0,0,w,h,'#040b1790')
     const taken=[]
-    for (const r of Object.values(rooms)) {
-      const x = ox+z*(r.x+r.w/2), y = oy+z*(r.y+2)
-      if (x>-80 && x<w+80 && y>-15 && y<h+15) label(ctx,x,y,r.name.toUpperCase(),r.color,z>2?14:12,taken)
+    for (const state of frame.states) {
+      const r=state.r
+      const x=round(ox+z*(r.x+r.w/2)), y=round(oy+z*(r.y+2))
+      if (x<-80 || x>w+80 || y<-15 || y>h+15) continue
+      sign(ctx,state,x,y,z>2?16:14,r.name.toUpperCase()+(r===rooms.core?' '+gauge.text:''),low,taken)
     }
     for (const p of jobs) {
+      if (!visible(p.motor.x,p.motor.y,55)) continue
       const count = Math.floor((z*32-2)/7.3)
       const x=round(ox+p.motor.x*z), y=round(oy+(p.motor.y-4)*z)
       const color=p.error?'#ffa18a':'#ffe2ae'

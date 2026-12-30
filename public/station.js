@@ -1,6 +1,7 @@
 import { W, H, rooms, links } from './station-map.js'
 import { Station, elapsed, name, needsUser, shouldAlert } from './station-state.js'
 import { renderer, paint } from './station-art.js'
+import { frameMeter, fuel } from './station-light.js'
 import { demo } from './station-demo.js'
 import { chatBlock } from './chat-size.js'
 
@@ -10,7 +11,7 @@ const compact = matchMedia('(max-width:899px)'), reduced = matchMedia('(prefers-
 const params = new URLSearchParams(location.search)
 const cam = {x:W/2,y:H/2,z:1}
 const panels = {}, dialog = document.querySelector('dialog')
-let follow, drag, pointer, hover, selected, fitScale, lastEdit, demoNext, feed, retry, ready=false
+let follow, drag, pointer, hover, overReactor, selected, fitScale, lastEdit, demoNext, feed, retry, ready=false
 let dirty=true, lastRevision=-1, lastSecond=-1
 function node(tag,parent,cls,text) {
   const el=document.createElement(tag)
@@ -81,8 +82,9 @@ function agents(now) {
       const meta=node('div',data,'sessionMeta')
       node('span',meta,'sessionTitle')
       node('span',meta,'sub usage')
-      node('span',data,'sub')
-      const chat=node('div',data,'chatRow')
+      const status=node('div',data,'agentStatus')
+      node('span',status,'sub')
+      const chat=node('div',status,'chatRow')
       node('i',node('div',chat,'chatTrack'))
       node('span',chat)
       node('time',row)
@@ -93,14 +95,16 @@ function agents(now) {
     i++
     const [dot,data,time]=row.children
     dot.style.color=paint(a)
-    const s=a.session, [ident,meta,task,chat]=data.children, [title,usage]=meta.children
+    const s=a.session, [ident,meta,status]=data.children, [title,usage]=meta.children
+    const [task,chat]=status.children
     const advice=a.ag==null && s.advice
     chat.hidden=!advice
     if (advice) {
       chat.dataset.level=advice.level
       chat.firstChild.firstChild.style.width=Math.min(100,advice.fill*100)+'%'
-      chat.lastChild.textContent=advice.text
-      chat.title=advice.title
+      chat.lastChild.textContent=advice.level ? advice.text : ''
+      chat.title=advice.text+' · '+advice.title
+      chat.setAttribute('aria-label',chat.title)
     }
     meta.hidden=a.ag!=null
     ident.textContent=owner(a)
@@ -109,7 +113,7 @@ function agents(now) {
     task.classList.toggle('hot',a.ask || failed.has(a.id))
     usage.textContent=a.ag==null ? tokens(s.out)+(s.tool==='claude'?' · '+cost(s.usd):'')+(s.partial?' since opened':'') : ''
     time.textContent=elapsed(now-a.since)
-    row.title=[ident.textContent+' — '+task.textContent,title.textContent,usage.textContent,advice?.title,a.cmd].filter(Boolean).join('\n')
+    row.title=[ident.textContent+' — '+task.textContent,title.textContent,usage.textContent,advice && chat.title,a.cmd].filter(Boolean).join('\n')
     row.setAttribute('aria-pressed',a.id===follow)
   }
   for (const el of old.values()) el.remove()
@@ -189,6 +193,7 @@ function showEdit(a) {
 }
 function limits() {
   const {body}=panels.limits
+  screen.setAttribute('aria-description','Reactor · '+fuel(world.limits).title)
   body.replaceChildren()
   const s=world.chatSession(follow)
   if (s) chatBlock(node('div',body,'chatBlock'),s.project || s.s,s.advice)
@@ -289,6 +294,31 @@ $('plus').onclick=()=>zoom(1.25)
 $('minus').onclick=()=>zoom(.8)
 $('follow').onclick=()=>track(follow ? null : world.busiest(Date.now())?.id)
 $('stop').onclick=()=>track()
+const meter=frameMeter()
+let low=false, switched=false
+try {
+  low=localStorage.getItem('station-effects')==='low'
+  switched=localStorage.getItem('station-auto-low')==='true'
+} catch {}
+function effects(value,auto=false) {
+  low=value==='low'
+  switched ||= auto
+  for (const button of $('effects').querySelectorAll('button'))
+    button.setAttribute('aria-pressed',button.value===value)
+  $('autoLow').hidden=!(switched && low)
+  meter()
+  dirty=true
+}
+function saveEffects(value,auto=false) {
+  effects(value,auto)
+  try {
+    localStorage.setItem('station-effects',value)
+    if (auto) localStorage.setItem('station-auto-low','true')
+  } catch {}
+}
+effects(low?'low':'full')
+for (const button of $('effects').querySelectorAll('button')) button.onclick=()=>saveEffects(button.value)
+reduced.onchange=()=>{dirty=true;meter()}
 $('settings').ontoggle=async e=>{
   if (e.newState!=='open') return
   try { await (await import('/open-in.js')).showOpenIn($('openIn')) }
@@ -322,11 +352,16 @@ function hit(x,y) {
 }
 function updateHover(refresh=false) {
   const target=pointer && !drag?.moved && hit(pointer.x,pointer.y)
-  if (!refresh && hover===target) return
+  const dx=pointer && pointer.x-Math.round(screen.width/2-cam.x*cam.z)-336*cam.z
+  const dy=pointer && pointer.y-Math.round(screen.height/2-cam.y*cam.z)-240*cam.z
+  const reactor=pointer && !drag?.moved && (Math.hypot(dx,dy)<42*cam.z || Math.abs(dx)<52 && Math.abs(dy+70*cam.z)<12)
+  if (!refresh && hover===target && reactor===overReactor) return
+  overReactor=reactor
   if (hover!==target) dirty=true
   hover=target
   screen.style.cursor=hover?'pointer':''
-  screen.title=hover?.motor ? (hover.cmd || hover.label)+' · '+elapsed((hover.end??Date.now())-hover.t) : hover ? owner(hover) : ''
+  screen.title=reactor ? 'Reactor · '+fuel(world.limits).title+(hover?' · '+owner(hover):'') :
+    hover?.motor ? (hover.cmd || hover.label)+' · '+elapsed((hover.end??Date.now())-hover.t) : hover ? owner(hover) : ''
 }
 screen.onpointerleave=()=>{pointer=null;updateHover()}
 screen.onpointermove=e=>{
@@ -448,8 +483,12 @@ if (params.has('demo')) {
   demoNext=demo(params.get('demo'),params.get('seed'),ingest)
 } else connect()
 
-let frameId, previous, demoTime=0, lastMap=0
+let frameId, previous, demoTime=0, lastMap=0, active=false
 function frame(stamp) {
+  if (document.hidden) return
+  frameId=requestAnimationFrame(frame)
+  if (!active && previous!=null && stamp-previous<33.2) return
+  const start=performance.now()
   const now=Date.now(), dt=previous==null ? 0 : Math.max(0,(stamp-previous)/1000)
   previous=stamp
   if (demoNext && (demoTime+=dt)>=3.2) { demoTime%=3.2; demoNext() }
@@ -459,17 +498,20 @@ function frame(stamp) {
   const a=world.crew.get(follow)
   if (a) { cam.x=a.x; cam.y=a.y-8 }
   if (pointer) updateHover(change)
-  const moving=[...world.crew.values()].some(a=>a.path.length || a.flight)
-  if (dirty || change || moving || !reduced.matches && world.crew.size) {
-    draw(world,cam,now,reduced.matches,follow,hover,selected,fitScale)
-    if (dirty || change || stamp-lastMap>90) { minimap(); lastMap=stamp }
-    dirty=moving
+  active=[...world.crew.values()].some(a=>a.path.length || a.flight) ||
+    !reduced.matches && (world.pulses.length>0 || now-world.launch<1800)
+  if (dirty || change || active || !reduced.matches) {
+    draw(world,cam,now,reduced.matches,follow,hover,selected,fitScale,low)
+    if (dirty || change || active && stamp-lastMap>90) { minimap(); lastMap=stamp }
+    dirty=active && reduced.matches
+    const work=performance.now()-start
+    if (!low && !switched && meter(stamp,work)) saveEffects('low',true)
   }
-  frameId=requestAnimationFrame(frame)
 }
 function resume() {
   cancelAnimationFrame(frameId)
   previous=null
+  meter()
   if (!document.hidden) { dirty=true; frameId=requestAnimationFrame(frame) }
 }
 document.addEventListener('visibilitychange',resume)

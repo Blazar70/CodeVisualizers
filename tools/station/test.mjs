@@ -4,8 +4,66 @@ import {rooms,fixtures,route,walkable,vacancy,machines} from '../../public/stati
 import {Station,needsUser,shouldAlert,chatAdvice} from '../../public/station-state.js'
 import {ChatActivity} from '../../public/chat-size.js'
 import {demo} from '../../public/station-demo.js'
+import {fuel,frameMeter} from '../../public/station-light.js'
 
 let samples=0
+{
+  const limits=new Map()
+  assert.equal(fuel(limits).text,'—')
+  limits.set('claude',{five:{used:69},week:{used:37}})
+  assert.equal(fuel(limits).color,'#64ff96')
+  limits.set('codex',{week:{used:70}})
+  assert.equal(fuel(limits).color,'#ffbe47')
+  assert.match(fuel(limits).title,/Codex weekly limit · 70%/)
+  limits.set('claude',{five:{used:90},week:{used:89}})
+  assert.equal(fuel(limits).color,'#ff564e')
+  assert.match(fuel(limits).title,/Claude 5-hour limit · 90%/)
+  const meter=frameMeter()
+  for (let t=0;t<5000;t+=100) assert.equal(meter(t,13),false)
+  assert.equal(meter(5000,1),true)
+  for (let t=5100;t<=10000;t+=100) assert.equal(meter(t,t%300?12:90),false)
+  meter(10100,30)
+  meter() // hidden or explicitly changed effects
+  assert.equal(meter(20000,30),false)
+}
+{
+  const w=new Station()
+  let id=0
+  function run(cmd,now,result={},cat='shell') {
+    const fields={s:'work',id:++id,t:now}
+    w.ingest({...fields,k:'tool',cat,cmd},now)
+    w.ingest({...fields,k:'result',...result},now)
+  }
+  run('git commit',100,{err:true})
+  run('git merge topic',200,{pending:true})
+  run('git commit',300,{r:1})
+  run('git merge',400,{},'read')
+  run('echo "git commit && npm test"',500)
+  run('git merge-base a b',600)
+  run('npm test || true',700)
+  run('npm test',800,{err:true})
+  run('npm test',900,{r:1})
+  w.ingest({k:'batch',events:[{k:'tool',s:'w',id:1,t:1,cat:'shell',cmd:'npm test && git commit'},
+    {k:'result',s:'w',id:1,t:2}]},1000)
+  assert.equal(w.launch,-Infinity)
+  assert.equal(w.passed,-Infinity)
+  run('cd src && git add . && git commit -m "release"',1100)
+  run('git merge feature',6099)
+  assert.equal(w.launch,1100)
+  run('git merge feature',6100)
+  assert.equal(w.launch,6100)
+  let now=6100
+  for (const cmd of ['npm test','node --test src','npx vitest run','jest','npx playwright test',
+    'python -m pytest','cargo test','tsc --noEmit']) {
+    run(cmd,now)
+    run(cmd,now+4999)
+    assert.equal(w.passed,now,cmd)
+    now+=5000
+  }
+  w.ingest({s:'w',k:'bg',id:'run',t:now,cmd:'npm test'},now)
+  w.ingest({s:'w',k:'bgdone',id:'run',status:'completed',t:now},now)
+  assert.equal(w.passed,now)
+}
 {
   const activity=new ChatActivity()
   const advice=(used,compacted=0,tool)=>chatAdvice({used,limit:100,compacted},activity,tool)
