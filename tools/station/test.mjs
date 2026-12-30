@@ -1,12 +1,105 @@
 // Offline contract and movement checks. Run with node tools/station/test.mjs.
 import assert from 'node:assert/strict'
 import {rooms,fixtures,route,walkable,vacancy,machines} from '../../public/station-map.js'
-import {Station,needsUser,shouldAlert,chatAdvice} from '../../public/station-state.js'
+import {Station,Replay,needsUser,shouldAlert,chatAdvice} from '../../public/station-state.js'
 import {ChatActivity} from '../../public/chat-size.js'
 import {demo} from '../../public/station-demo.js'
 import {fuel,frameMeter} from '../../public/station-light.js'
 
 let samples=0
+{
+  const events=[{k:'session',s:'one',project:'start',at:10,t:0},
+    {k:'usage',s:'one',out:3,at:20,t:1},
+    ...[1000,8000,16000].flatMap(at=>[
+      {k:'tool',cat:'shell',cmd:'git commit',s:'one',id:at,t:at,at},
+      {k:'result',s:'one',id:at,t:at,at}
+    ])]
+  const r=new Replay({start:10,end:17000,events})
+  assert.equal(r.station.sessions.get('one').out,undefined)
+  r.seek(20)
+  assert.equal(r.station.sessions.get('one').out,3)
+  r.speed=16
+  r.advance(100,100)
+  assert.equal(r.station.launch,1000)
+  r.advance(500,600)
+  assert.equal(r.station.launch,1000)
+  r.advance(600,5600)
+  assert.equal(r.station.launch,16000)
+  assert.equal(r.speed,0)
+  r.seek(8000)
+  assert.equal(r.station.launch,-Infinity)
+  assert.equal(r.station.finished.length,2)
+}
+{
+  const w=new Station()
+  const edit=(s,ag,fileId,t)=>w.ingest({k:'code',s,ag,fileId,t,file:'same.js',r:1},t)
+  edit('one',null,'a',0)
+  edit('two',null,'b',1)
+  edit('one',null,'a',2)
+  assert.equal(w.clashUntil,-Infinity)
+  edit('one','helper','a',600002)
+  assert.equal(w.edits()[2].clash.ag,'helper')
+  assert.equal(w.edits()[3].clash.ag,null)
+  assert.equal(w.clashUntil,1200002)
+  edit('two',null,'a',1200003)
+  assert.ok(!w.edits().at(-1).clash)
+  w.tick(0,1800004)
+  assert.equal(w.writers.size,0)
+}
+{
+  const w=new Station()
+  const run=(cmd,ms)=>{
+    w.ingest({k:'bg',s:'work',id:1,cmd,t:0,r:1})
+    w.ingest({k:'bgdone',s:'work',id:1,t:ms,status:'completed',r:1})
+  }
+  const p={command:'npm test',t:0}
+  assert.ok(!w.slow(p,999999))
+  for (const ms of [10000,50000]) run('cd src && npm   test',ms)
+  assert.ok(!w.slow(p,999999))
+  run('npm test',60000)
+  assert.ok(!w.slow(p,150000) && w.slow(p,150001))
+  run('npm test',200000)
+  assert.ok(!w.slow(p,165000) && w.slow(p,165001))
+  for (let i=0;i<20;i++) run('npm test',1000)
+  assert.equal(w.durations.get(p.command).length,20)
+  assert.ok(!w.slow(p,120000) && w.slow(p,120001))
+  for (const command of ['npm run dev','vite serve','tsc --watch','npm start','node server.js']) {
+    for (let i=0;i<3;i++) run(command,1000)
+    assert.ok(!w.slow({command,t:0},999999))
+  }
+}
+{
+  const w=new Station()
+  for (let t=21;t>=0;t--) w.ingest({k:'code',s:'one',file:'a',t,r:1})
+  const [a]=w.crew.values()
+  w.ingest({k:'code',s:'two',file:'b',t:15,r:1})
+  assert.equal(w.edits(a.id).length,20)
+  assert.equal(w.edits()[0].edit.t,2)
+  assert.deepEqual(w.edits().slice(13,16).map(x=>x.edit.file),['a','b','a'])
+}
+{
+  const w=new Station()
+  w.ingest({k:'batch',events:[
+    ...['A','B','B'].map((project,s)=>({k:'session',s,project,t:0})),
+    {k:'ask',s:2,ag:'help',t:1},{k:'bg',s:0,id:1,t:2}
+  ]})
+  assert.deepEqual(w.orderedCrew().map(a=>a.ag || a.session.s),[2,'help',1,0])
+  assert.equal(w.view('B').crew.size,3)
+  assert.equal(w.view('B').machines.length,0)
+  assert.equal(w.view('A').sessions.size,1)
+  assert.equal(w.activity().ag,'help')
+  w.ingest({k:'ask',s:0,t:3})
+  assert.equal(w.activity('A').ag,'help')
+}
+{
+  const w=new Station()
+  for (let i=0;i<10;i++) w.ingest({k:'tool',s:'s',cat:'read',id:i,t:i})
+  w.ingest({k:'result',s:'s',id:8,t:11,err:true})
+  w.ingest({k:'result',s:'s',id:9,t:12})
+  const {steps}=w.busiest(12)
+  assert.deepEqual(steps.map(x=>x.id),[9,8,7,6,5,4,3,2])
+  assert.deepEqual(steps.slice(0,3).map(x=>x.result),['OK','Failed','Running'])
+}
 {
   const limits=new Map()
   assert.equal(fuel(limits).text,'—')

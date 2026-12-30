@@ -10,6 +10,8 @@ const jobs = {
 }
 const key = (...parts) => JSON.stringify(parts)
 const recent = 15*60_000
+const clashWindow = 10*60_000
+const byTime = (a,b)=>a.edit.t-b.edit.t || a.order-b.order
 export const name = a => a.label || (a.ag==null ? (a.session.tool==='codex'?'Codex':'Claude') : a.ag)
 export const needsUser = a => a.ask || (a.waiting && !a.finished)
 export const shouldAlert = e => !e.r && (e.k==='ask' || (e.k==='end' && !e.finished))
@@ -56,7 +58,75 @@ export const elapsed = ms => {
   return sec < 60 ? sec+'s' : Math.floor(sec / 60)+'m '+String(sec % 60).padStart(2,'0')+'s'
 }
 
+export class Replay {
+  queue = []
+  lastLaunch = -Infinity
+  speed = 0
+  constructor({start,end,events}) {
+    Object.assign(this,{start,end,events})
+    this.seek(start)
+  }
+  seek(time) {
+    this.time=time
+    this.station=new Station()
+    this.index=0
+    while (this.events[this.index]?.at<=time) {
+      this.station.ingest({...this.events[this.index++],r:1},time)
+    }
+  }
+  advance(ms,wallTime) {
+    const before=this.time
+    this.time=Math.min(this.end,before+ms*this.speed)
+    while (this.events[this.index]?.at<=this.time) {
+      const e=this.events[this.index++], launch=this.station.launch
+      this.station.ingest(e,e.at)
+      if (launch!==this.station.launch) {
+        if (wallTime-this.lastLaunch<5000) this.station.launch=launch
+        else this.lastLaunch=wallTime
+      }
+    }
+    if (this.time===this.end) this.speed=0
+    return (this.time-before)/1000
+  }
+}
+
 export class Station {
+  writers = new Map()
+  get clashUntil() {
+    return Math.max(-Infinity,...[...this.sessions.values()].map(s=>s.clashUntil ?? -Infinity))
+  }
+  noteEdit(entry,now) {
+    const {edit:{fileId,t},agent}=entry
+    if (!fileId || now-t>clashWindow) return
+    const writers=this.writers.get(fileId) || new Map()
+    for (const previous of writers.values()) {
+      if (previous.agent.id===agent.id || Math.abs(t-previous.edit.t)>clashWindow) continue
+      entry.clash=previous.agent
+      previous.clash=agent
+      for (const s of [agent.session,previous.agent.session]) {
+        s.clashUntil=Math.max(s.clashUntil || 0,Math.max(t,previous.edit.t)+clashWindow)
+      }
+    }
+    if (!(writers.get(agent.id)?.edit.t>t)) writers.set(agent.id,entry)
+    this.writers.set(fileId,writers)
+  }
+  durations = new Map()
+  slow(p,now) {
+    const samples=this.durations.get(p.command)
+    return p.end==null && !!samples && now-p.t>samples.threshold
+  }
+  sample(p) {
+    if (!p.command || /\b(?:dev|serve|watch|start|server)\b/i.test(p.command) || p.end<p.t) return
+    const samples=this.durations.get(p.command) || []
+    samples.push(p.end-p.t)
+    if (samples.length>20) samples.shift()
+    if (samples.length>=3) {
+      const times=[...samples].sort((a,b)=>a-b), mid=times.length>>1
+      const median=(times[mid]+times[(times.length-1)>>1])/2
+      samples.threshold=Math.max(120000,3*median)
+    }
+    this.durations.set(p.command,samples)
+  }
   sessions = new Map()
   crew = new Map()
   processes = new Map()
@@ -90,13 +160,36 @@ export class Station {
   }
   orderedCrew(owners=this.failedOwners) {
     const rank = a => a.ask ? 0 : owners.has(a.id) ? 1 : a.finished ? 4 : a.waiting ? 2 : 3
-    return [...this.crew.values()].sort((a,b)=>rank(a)-rank(b))
+    // Visit urgent crews first. Map insertion order then ranks whole projects and sessions.
+    const projects=new Map()
+    for (const a of [...this.crew.values()].sort((a,b)=>rank(a)-rank(b))) {
+      const {project}=a.session
+      if (!projects.has(project)) projects.set(project,new Map())
+      const group=projects.get(project)
+      if (!group.has(a.session)) group.set(a.session,[])
+      const members=group.get(a.session)
+      if (a.ag==null) members.unshift(a)
+      else members.push(a)
+    }
+    return [...projects.values()].flatMap(group=>[...group.values()].flat())
   }
-  activity() {
-    const agents = [...this.crew.values()].sort((a,b)=>(b.action?.t ?? 0)-(a.action?.t ?? 0) || (b.action?.order || 0)-(a.action?.order || 0))
+  view(project) {
+    if (project==null) return this
+    const matches=a=>a.session.project===project
+    const job=p=>matches(p.agent)
+    const subset=(map,test)=>new Map([...map].filter(([,v])=>test(v)))
+    return Object.assign(Object.create(this),{
+      sessions:subset(this.sessions,s=>s.project===project),crew:subset(this.crew,matches),
+      processes:subset(this.processes,job),finished:this.finished.filter(job),
+      pulses:this.pulses.filter(p=>matches(p.agent))
+    })
+  }
+  activity(exclude) {
+    const eligible=a=>exclude==null || a.session.project!==exclude
+    const agents = [...this.crew.values()].filter(eligible).sort((a,b)=>(b.action?.t ?? 0)-(a.action?.t ?? 0) || (b.action?.order || 0)-(a.action?.order || 0))
     const ask = agents.find(a=>a.ask)
     if (ask) return ask
-    return this.failures[0] || agents.find(a=>a.ag==null && a.session.advice?.level===2) || agents.find(needsUser) || agents[0]
+    return this.failures.find(p=>eligible(p.agent)) || agents.find(a=>a.ag==null && a.session.advice?.level===2) || agents.find(needsUser) || agents[0]
   }
   chatSession(follow) {
     const followed = this.crew.get(follow)?.session
@@ -120,14 +213,12 @@ export class Station {
     }
     return top || this.machines.find(p=>Math.abs(x-p.motor.x)<16 && Math.abs(y-p.motor.y+4)<16)
   }
+  edits(follow) {
+    if (follow) return this.crew.get(follow)?.session.edits.get(follow) || []
+    return [...this.sessions.values()].flatMap(s=>[...s.edits.values()].flat()).sort(byTime)
+  }
   editor(follow) {
-    if (follow) return this.crew.get(follow)
-    let latest
-    for (const {editor} of this.sessions.values()) {
-      if (editor && (!latest || editor.edit.t > latest.edit.t ||
-          (editor.edit.t === latest.edit.t && editor.editOrder > latest.editOrder))) latest = editor
-    }
-    return latest
+    return follow ? this.crew.get(follow) : this.edits().at(-1)?.agent
   }
   busiest(now) {
     let best, score = -1
@@ -160,7 +251,7 @@ export class Station {
     const id = key(s,ag ?? null)
     if (this.crew.has(id)) return this.crew.get(id)
     const session = this.sessions.get(s)
-    const a = { id, session, ag, calls: [], dir: 'down', step: 0 }
+    const a = { id, session, ag, calls: [], steps: [], dir: 'down', step: 0 }
     if (ag == null) {
       this.destination(a,'core','Thinking',e,[session.pad])
     } else {
@@ -202,7 +293,7 @@ export class Station {
     if (!this.sessions.has(s)) {
       const taken = [...this.sessions.values()].map(v => v.pad)
       const pad = vacancy(rooms.core, taken.concat([...this.crew.values()].map(a=>a.target)))
-      this.sessions.set(s,{ s, pad, project: s, tool: 'claude', successes: new Map(), activity:new ChatActivity() })
+      this.sessions.set(s,{ s, pad, project: s, tool: 'claude', edits:new Map(), successes: new Map(), activity:new ChatActivity() })
       this.member(s,null,e)
     }
     const session = this.sessions.get(s)
@@ -228,6 +319,7 @@ export class Station {
         this.processes.delete(procId)
         if (!e.pending) {
           p.end = t
+          this.sample(p)
           p.error = error
           p.smoke = error && !e.r ? now+2100 : 0
           p.unseen = error && (e.k==='bgdone' || t-p.t>=10_000 || isCheck(command)) &&
@@ -240,6 +332,8 @@ export class Station {
         this.assignMachines()
       }
       const a=this.crew.get(key(s,ag??null))
+      const step=(p?.agent || a)?.steps.find(x=>x.id===e.id && x.bg===(e.k==='bgdone'))
+      if (step) step.result=error?'Failed':e.pending?'Background':'OK'
       if (e.k==='result' && a && a.job!=null && a.job===e.id) {
         this.destination(a,'core','Thinking',e,ag==null ? [session.pad] : undefined)
       }
@@ -254,6 +348,7 @@ export class Station {
       this.assignMachines()
       motor = p.motor
       if (e.k === 'bg') {
+        this.step(p.agent,e,p.label)
         this.record(p.agent,t,'Running '+p.label)
         return
       }
@@ -272,7 +367,10 @@ export class Station {
     const a = this.member(s,ag,e)
     if (a.leaving) return
     switch (e.k) {
-      case 'agent': if (e.label) a.label = e.label; break
+      case 'agent':
+        if (e.label) a.label=e.label
+        if (e.model) a.model=e.model
+        break
       case 'prompt': case 'think':
         this.destination(a,'core','Thinking',e,ag == null ? [session.pad] : undefined)
         break
@@ -284,25 +382,36 @@ export class Station {
         a.message = e.text
         a.speechUntil = e.r ? 0 : now+6000
         break
-      case 'code':
-        if (!a.edit || t >= a.edit.t) {
-          a.edit = e
-          a.editOrder = this.revision
-          // Keep the author's edit visible even after their shuttle departs.
-          if (!session.editor || t >= session.editor.edit.t) session.editor = a
-        }
+      case 'code': {
+        const edits=session.edits.get(a.id) || []
+        const entry={agent:a,edit:e,order:this.revision}
+        this.noteEdit(entry,now)
+        edits.push(entry)
+        edits.sort(byTime)
+        if (edits.length>20) edits.shift()
+        session.edits.set(a.id,edits)
+        a.edit=edits.at(-1).edit
         break
+      }
       case 'tool': {
         const [room,verb,color] = Object.hasOwn(jobs,e.cat) ? jobs[e.cat] : jobs.other
         const detail = e.cat==='shell' ? shellLabel(e) : e.file || e.label || e.cmd || e.name || ''
         a.calls = a.calls.filter(time => t-time < 60000)
         a.calls.push(t)
+        this.step(a,e,verb+' '+detail)
         this.destination(a,room,verb+' '+detail,e,motor && [rooms.engine.spots[machines.indexOf(motor)]])
-        if (!e.r) this.pulses.push({link:links.find(l => [l.a,l.b].includes(room) && [l.a,l.b].includes('core')),color,start:now})
+        if (!e.r) this.pulses.push({agent:a,link:links.find(l => [l.a,l.b].includes(room) && [l.a,l.b].includes('core')),color,start:now})
         break
       }
     }
     if (e.k!=='agent') this.record(a,t,e.k==='say' ? e.text : a.task)
+  }
+  step(a,e,text) {
+    const bg=e.k==='bg'
+    a.steps=a.steps.filter(x=>x.id!==e.id || x.bg!==bg)
+    a.steps.unshift({id:e.id,bg,text,result:'Running',t:e.t})
+    a.steps.sort((x,y)=>y.t-x.t)
+    a.steps.length=Math.min(8,a.steps.length)
   }
   trimFinished() {
     this.finished.sort((a,b)=>b.end-a.end)
@@ -310,6 +419,13 @@ export class Station {
     this.finished = this.finished.filter((p,i)=>p.unseen || (i<5 && slots-- > 0)).slice(0,20)
   }
   tick(dt,now) {
+    if (this.writers.size && this.cleanAt!==Math.floor(now/1000)) {
+      this.cleanAt=Math.floor(now/1000)
+      for (const [file,writers] of this.writers) {
+        for (const [id,x] of writers) if (now-x.edit.t>clashWindow) writers.delete(id)
+        if (!writers.size) this.writers.delete(file)
+      }
+    }
     this.pulses = this.pulses.filter(p => now-p.start < 880)
     for (const p of this.finished) if (!p.unseen && p.motor && now>=p.smoke) {
       p.motor = null

@@ -1,14 +1,14 @@
 # Code Visualizers
 
-**Watch Claude Code work.** Every file it reads, every edit, every test run and every subagent it spawns becomes something you can see: a robot at work in a rooftop office, a detective working a case in 1931, a cook in a pixel-art kitchen.
+**Watch Claude Code work.** Every file it reads, every edit, every test run and every subagent it spawns becomes something you can see: a robot at work in a rooftop office, a detective working a case in 1931, a cook in a pixel-art kitchen, or a whole space station of agents.
 
 ![Claude Ironworks: a rooftop office at dusk where each folder in your project is a filing cabinet in the archive](docs/screenshots/ironworks-orbit.jpg)
 
-A small Node server tails your Claude Code session transcripts as they are written and streams each event to a scene in your browser (three.js for Ironworks and Grimm, a pixel-art canvas for the Kitchen). It has no dependencies and makes no model calls. It runs next to your terminal and shows what the agent is doing, so you don't have to scroll the log.
+A small Node server tails your Claude Code session transcripts as they are written and streams each event to a scene in your browser (three.js for Ironworks and Grimm, a pixel-art canvas for the Kitchen and the Station). It has no dependencies and makes no model calls. It runs next to your terminal and shows what the agent is doing, so you don't have to scroll the log.
 
-## Three worlds, one session
+## Four worlds
 
-The same live session can be shown three ways. Pick the one you like to leave open on a second monitor.
+Ironworks, Grimm and the Kitchen follow one session. Vesper Station shows all of them together, Codex included.
 
 ### Claude Ironworks: a robot office above the city
 
@@ -27,6 +27,21 @@ The same events in film noir. Your prompt becomes the case title, reads are file
 The cosy version, drawn as a side-on pixel-art cutaway. Your prompt prints as an order ticket at the pass. Cooks fetch files from the pantry, chop them at the prep islands, toss shell commands in a pan on the stove, and take web results in at the delivery hatch. A failed run goes up in dark smoke and is marked "Burnt". Your plan limits show as gas gauges, and the clock on the wall keeps real time.
 
 ![Claude's Kitchen: a pixel-art kitchen cutaway with a pantry, stove line, prep islands and the pass, cooks at work, and the order ticket and gas-gauge cards](docs/screenshots/kitchen.png)
+
+### Vesper Station: every agent on one map
+
+The other worlds follow one Claude Code session. The Station shows all your active Claude Code and Codex sessions at once, across projects, as robots in a pixel-art space station: coral for Claude, cyan for Codex. They read in the Archive, edit in the Forge, browse in Comms and wait for you in the Lounge, while every running command is a machine in the Engine room.
+
+![Vesper Station: a neon-lit space station seen from above, with robots at work in seven rooms and side panels for agents, processes, code and limits](docs/screenshots/station.jpg)
+
+- **See who needs you.** Agents that need you or have failed move to the top, and failures stay red until you clear them. Desktop alerts and a chime are optional.
+- **Follow an agent.** Click a robot for its model, chat size, cost, helpers and last steps, or step through its latest 20 edits.
+- **Read the lights.** Busy rooms light up. The reactor is a fuel gauge for your most-used limit, and the shuttle launches when a commit succeeds.
+- **Catch trouble early.** Commands that run unusually long are marked, and you get a warning when two agents edit the same file.
+- **Open the file.** Click a file name in the Code panel to open it in VS Code.
+- **Rewind** up to an hour. Recording starts when you first open the page and is kept in memory only.
+
+![Following one agent: its card shows the model, chat size, recent steps and helpers](docs/screenshots/station-agent.jpg)
 
 ## What's on screen
 
@@ -105,7 +120,8 @@ Transcripts don't record when Claude Code stops to ask for permission. To show t
 
 ## Privacy
 
-- The server reads `~/.claude/projects/**/*.jsonl` on your machine and listens only on `127.0.0.1`. The API and Casebook routes refuse requests from other hosts.
+- The server reads `~/.claude/projects/**/*.jsonl` on your machine and listens only on `127.0.0.1`. The API, event and Casebook routes refuse requests from other hosts.
+- The Station also reads `~/.codex/sessions` if you use Codex. It hides common secret formats and `.env` content, and it sends the page an ID for each edited file, never its full path. Only files inside that session's project folder can be opened.
 - It makes one outbound call: once a minute it asks `api.anthropic.com` for your plan usage, with the login Claude Code already stores. Turn this off with `--no-live-usage`; the limits then come from Claude Code's own cached values.
 - Costs are estimates from token counts at API list prices, not your bill.
 
@@ -115,7 +131,7 @@ Transcripts don't record when Claude Code stops to ask for permission. To show t
 ~/.claude/projects/*.jsonl  ──tail──▶  server.js  ──SSE /events──▶  public/*.html (three.js r160 / 2D canvas)
 ```
 
-`server.js` parses each new transcript line into small events (`prompt`, `tool`, `result`, `say`, `think`, `cost` and so on) and pushes them over server-sent events. Each page maps those events onto its own world. Grimm and the Kitchen are each a single HTML file. Ironworks also loads `crew.js` (robot poses), `nav.js` (walking routes), `office.js` (furniture), `city.js` (the city) and `render.js` (lighting) from `public`; `tools/ironworks` has the scripts that make its models.
+`server.js` parses each new transcript line into small events (`prompt`, `tool`, `result`, `say`, `think`, `cost` and so on) and pushes them over server-sent events. Each page maps those events onto its own world. The Station has its own feed (`station-feed.js`), which follows up to 24 sessions. Grimm and the Kitchen are each a single HTML file. Ironworks also loads `crew.js` (robot poses), `nav.js` (walking routes), `office.js` (furniture), `city.js` (the city) and `render.js` (lighting) from `public`; `tools/ironworks` has the scripts that make its models.
 
 ## Credits
 

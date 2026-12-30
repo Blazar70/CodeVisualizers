@@ -36,7 +36,7 @@ const server=createServer((req,res)=>{
   if (name==='station.js') {
     src=src.replace('const work=performance.now()-start',
       'const work=performance.now()-start; stationTest.samples?.push({work,stamp,low})')
-    src+='\nwindow.stationTest={world,cam,ingest};'
+    src+='\nwindow.stationTest={get world(){return world},cam,ingest};'
   }
   res.setHeader('Content-Type',(name.endsWith('.js')?'text/javascript':'text/html')+'; charset=utf-8')
   res.end(src)
@@ -63,12 +63,22 @@ async function interactions(page,compact) {
   const order=()=>rows.evaluateAll(list=>list.map(el=>JSON.parse(el.dataset.id)[0]))
   await rows.nth(4).waitFor({state:'attached'})
   assert.deepEqual(await order(),['ask','fail','wait','work','done'])
-  assert.equal(await page.title(),'(2) Vesper Station')
+  assert.equal(await page.title(),'(2) The Station')
   assert.match(await rows.nth(3).textContent(),/Build work.*11 tokens.*\$2\.00/)
   assert.ok((await rows.nth(3).getAttribute('title')).includes(longTitle+'\n11 tokens · $2.00'))
   assert.match(await page.locator('#totals').textContent(),/11 tokens.*Claude only/)
   assert.equal(await page.locator('#processes small').textContent(),'1 failed')
   assert.equal(await strip.isVisible(),compact)
+  await page.locator('#filter').click()
+  await page.locator('#projects button',{hasText:'work'}).click()
+  await page.locator('#activity.outside').waitFor()
+  assert.match(await strip.innerText(),/Needs you/)
+  assert.deepEqual(await order(),['work'])
+  assert.equal(await page.locator('#crewCount').textContent(),'1')
+  assert.equal(await page.locator('#jobCount').textContent(),'1')
+  await page.locator('#filter').click()
+  await page.locator('#projects button').first().click()
+  await rows.nth(4).waitFor({state:'attached'})
   if (compact) {
     assert.match(await strip.innerText(),/Needs you/)
     await strip.click()
@@ -98,7 +108,7 @@ async function interactions(page,compact) {
   assert.equal((await order())[0],'ask')
   await page.locator('#fit').focus()
   await page.waitForFunction(()=>document.querySelector('#agentsBody .row').textContent.includes('Build fail'))
-  assert.equal(await page.title(),'(1) Vesper Station')
+  assert.equal(await page.title(),'(1) The Station')
   if (compact) await page.locator('#agents .tab').click()
 
   const point=target=>page.evaluate(target=>{
@@ -131,10 +141,69 @@ async function interactions(page,compact) {
   await page.locator('#processesBody .row').first().focus()
   await page.keyboard.press('Enter')
   assert.match(await detail.textContent(),/Running/)
+  await page.evaluate(()=>{
+    const t=Date.now()-150000, cmd='node sync.js'
+    for (let id=0;id<4;id++) {
+      stationTest.ingest({k:'bg',s:'work',id,cmd,t})
+      if (id<3) stationTest.ingest({k:'bgdone',s:'work',id,t:t+1000,status:'completed'})
+    }
+  })
+  await page.getByText('Unusually long').waitFor()
+  await page.evaluate(()=>{
+    const t=Date.now()
+    for (const ag of [null,'peer']) stationTest.ingest({k:'code',s:'work',ag,t,fileId:'shared',open:true,file:'app.js',added:1,removed:0,lines:[]})
+  })
+  await page.waitForFunction(()=>document.querySelector('#clash')?.textContent.includes('peer'))
+  assert.match(await page.locator('#clash').textContent(),/(?=.*Claude)(?=.*peer)/)
+  // Compact pages show one panel at a time.
+  if (compact) await page.locator('#code .tab').click()
+  // Answer inside the page: a real 404 would count as a page error.
+  await page.evaluate(()=>{
+    const real=window.fetch
+    window.fetch=(url,options)=>{
+      if (url!=='/api/station/open') return real(url,options)
+      window.sent=options
+      return Promise.resolve(new Response('',{status:404}))
+    }
+  })
+  await page.locator('.file button.name').click()
+  await page.getByText('Could not open this file').waitFor()
+  assert.deepEqual(await page.evaluate(()=>[sent.method,JSON.parse(sent.body)]),['POST',{id:'shared'}])
+  if (compact) await page.locator('#code .tab').click()
+  await page.locator('#rewind').click()
+  await page.locator('#timeline').waitFor()
+  assert.match(await page.title(),/Replay/)
+  await page.locator('#scrub').press('End')
+  await page.evaluate(()=>stationTest.ingest({k:'ask',s:'queued',text:'Queued request',t:Date.now()}))
+  assert.ok(!await page.evaluate(()=>stationTest.world.sessions.has('queued')))
+  for (const rate of [1,4,16]) await page.locator('#timeline [value="'+rate+'"]').click()
+  await page.locator('#goLive').click()
+  assert.ok(await page.evaluate(()=>stationTest.world.sessions.has('queued')))
+  assert.doesNotMatch(await page.title(),/Replay/)
 }
 async function lights(page) {
+  const grip=page.getByRole('separator',{name:'Resize Agents'}), agents=page.locator('#agents')
+  const height=async()=>Math.round((await agents.boundingBox()).height)
+  const initial=await height()
+  await grip.press('ArrowUp')
+  assert.equal(await height(),initial-12)
+  const box=await grip.boundingBox()
+  await page.mouse.move(box.x+20,box.y+3)
+  await page.mouse.down()
+  await page.mouse.move(box.x+20,box.y-17)
+  await page.mouse.up()
+  assert.equal(await height(),initial-32)
+  await page.locator('#code .tab').click()
+  await page.reload()
+  await grip.waitFor()
+  assert.equal(await height(),initial-32)
+  assert.equal(await page.locator('#code .tab').getAttribute('aria-expanded'),'false')
+  await grip.dblclick()
+  assert.equal(await agents.evaluate(el=>el.style.getPropertyValue('--size')),'')
+  await page.locator('#code .tab').click()
   for (const level of ['full','low']) {
     await page.locator('[popovertarget=settings]').click()
+    assert.deepEqual(await page.locator('#settings nav a').evaluateAll(links=>links.map(a=>a.pathname)),['/','/grimm','/kitchen','/casebook'])
     await page.locator('#effects button[value='+level+']').click()
     await page.keyboard.press('Escape')
     await page.reload()
@@ -229,6 +298,10 @@ async function check(browser,width,height,mode) {
       assert.equal(await page.locator('#agentsBody .chatRow:visible').count(),3)
       const bar=page.locator('#agentsBody .row').filter({hasText:'Build star-chart'}).locator('.chatRow')
       assert.equal(await bar.innerText(),'')
+      const codex=page.locator('#agentsBody .row').filter({hasText:'Build orbital-ui'})
+      assert.equal(await codex.locator('.chatRow').innerText(),'New chat soon')
+      assert.match(await codex.locator('.chatRow').getAttribute('title'),/Start a new chat when this finishes/)
+      assert.ok(await codex.locator('.agentStatus').evaluate(el=>el.firstChild.offsetWidth>=el.clientWidth/2-.5))
       assert.match(await bar.getAttribute('title'),/Working/)
       assert.equal(await page.locator('#limitsBody .chatNote').isVisible(),false)
       assert.equal(await page.locator('#agentsBody .row').filter({hasText:'Build telemetry'}).locator('.chatRow').innerText(),'Clear now')
@@ -243,13 +316,24 @@ async function check(browser,width,height,mode) {
       }
       await page.locator('#agentsBody button').filter({hasText:'Build orbital-ui'}).click()
       await page.waitForFunction(()=>!document.getElementById('stop').hidden)
+      await page.locator('#card').waitFor()
+      assert.match(await page.locator('#details').textContent(),/GPT.*Build orbital-ui.*9,316 tokens.*Start a new chat when this finishes.*Editing.*Test runner/)
       if (width<900) await page.locator('#code .tab').click()
       await page.locator('.expand').click()
       assert.match(await page.locator('dialog pre').innerText(),/const phi/)
+      await page.locator('#back').click()
+      const pinned=await page.locator('#position').innerText()
+      await page.evaluate(()=>stationTest.ingest({k:'code',s:'b',file:'fresh.js',lines:[],added:1,removed:0,t:Date.now()+60000}))
+      await page.waitForFunction(pos=>document.querySelector('#position').innerText!==pos,pinned)
+      assert.match(await page.locator('dialog pre').innerText(),/const phi/)
+      await page.locator('#forward').click()
+      await page.locator('#newest').click()
+      assert.match(await page.locator('dialog .file').innerText(),/fresh.js/)
       await page.keyboard.press('Escape')
       await page.locator('dialog').waitFor({state:'hidden'})
       if (width<900) await page.locator('#code .tab').click()
       await page.keyboard.press('Escape')
+      await page.locator('#card').waitFor({state:'hidden'})
       await page.keyboard.press('0')
       await page.locator('#mini').click()
       await page.keyboard.press('f')

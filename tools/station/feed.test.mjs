@@ -308,6 +308,86 @@ test('only Codex exec runs finish without waiting, even beyond the tail window',
   assert.deepEqual(ends.filter(e => e.finished).map(e => e.s).sort(), ['batch','long']);
 });
 
+test('rewind starts on connect, caps observations and expires them after an hour', async t => {
+  const { root } = await fixture(t);
+  t.mock.method(os, 'homedir', () => root);
+  let now = 10000000;
+  t.mock.method(Date,'now',()=>now);
+  const feed = stationFeed({clip:x=>x});
+  const res = Object.assign(new EventEmitter(),{write(){},writeHead(){}});
+  t.after(()=>res.emit('close'));
+  feed.limits({five:{used:1}});
+  assert.deepEqual(feed.history().events,[]);
+  feed.connect({},res);
+  assert.equal(feed.history().start,now);
+  for (let i=0;i<=20000;i++) { now++; feed.ask('one','step '+i); }
+  const {start,events} = feed.history();
+  assert.equal(events.length,20000);
+  assert.equal(start,10000002);
+  assert.equal(events[0].text,'step 1');
+  now+=3600001;
+  assert.deepEqual(feed.history(),{start:now-3600000,end:now,events:[]});
+});
+
+test('opaque file identities agree across tools, differ by worktree and change each run', async t => {
+  async function read() {
+    const { claude, codex, start, connect } = await fixture(t);
+    fs.writeFileSync(path.join(claude,'one.jsonl'), assistant([
+      tool('one','Edit',{file_path:'/work/mill/a.js',new_string:'x'})
+    ]));
+    for (const project of ['mill','other']) {
+      fs.writeFileSync(path.join(codex,project+'.jsonl'),
+        line({type:'session_meta',payload:{id:project,cwd:'/work/'+project}}) +
+        item('FileChange',{id:project,changes:{'a.js':{content:'x'}}}));
+    }
+    await start();
+    const { events } = await connect();
+    assert.doesNotMatch(JSON.stringify(events),/\/work\//);
+    const ids = Object.fromEntries(events.filter(e=>e.k==='code').map(e=>[e.id,e.fileId]));
+    assert.match(ids.one,/^[a-f0-9]{64}$/);
+    assert.equal(ids.one,ids.mill);
+    assert.notEqual(ids.one,ids.other);
+    return ids.one;
+  }
+  assert.notEqual(await read(),await read());
+});
+
+test('only files edited inside a followed project open, by opaque id and from this page', async t => {
+  const { root, claude, base, start, connect } = await fixture(t);
+  // Record instead of starting VS Code.
+  fs.appendFileSync(path.join(root, 'launcher.js'), `\nmodule.exports.openFile = async f => fs.appendFileSync(path.join(__dirname, 'opened'), f + '\\n');\n`);
+  const cwd = path.join(root, 'work'), outside = path.join(root, 'secret');
+  for (const dir of [cwd, outside]) fs.mkdirSync(dir);
+  const names = { ok: path.join(cwd, 'a b.js'), gone: path.join(cwd, 'gone.js'), out: path.join(outside, 'x.js'),
+    link: path.join(cwd, 'linked/x.js'), env: path.join(cwd, 'linked/.env') };
+  fs.writeFileSync(names.ok, 'x');
+  fs.writeFileSync(names.out, 'x');
+  fs.symlinkSync(outside, path.join(cwd, 'linked'), 'junction');
+  fs.writeFileSync(path.join(claude, 'open.jsonl'), 'null\n7\n' + line({ type: 'assistant', cwd: '\\\\host.invalid\\share', message: {
+    model: 'claude-opus-5-5', content: [tool('share', 'Edit', { file_path: '\\\\host.invalid\\share\\x.js', old_string: 'a', new_string: 'b' })] } }) + line({ type: 'assistant', cwd, message: { model: 'claude-opus-5-5',
+    content: Object.entries(names).map(([id, file_path]) => tool(id, 'Edit', { file_path, old_string: 'a', new_string: 'b' })) } }));
+  await start();
+  const { events } = await connect();
+  const edit = Object.fromEntries(events.filter(e => e.k === 'code').map(e => [e.id, e]));
+  assert.equal(edit.ok.open, true);
+  assert.equal(edit.out.open, undefined);
+  assert.equal(edit.env, undefined);
+  assert.equal(edit.share.open, undefined);
+  for (const route of ['/events', '/events/station', '/events/station/history']) {
+    const status = await new Promise((resolve, reject) => http.get(base + route, { headers: { host: 'evil.example' } }, res => { res.destroy(); resolve(res.statusCode); }).on('error', reject));
+    assert.equal(status, 403, route);
+  }
+  assert.ok(!JSON.stringify(events).includes(JSON.stringify(root).slice(1, -1)));
+  const post = (id, headers = { origin: base }) => fetch(base + '/api/station/open', { method: 'POST', headers, body: JSON.stringify({ id }) }).then(r => r.status);
+  assert.equal(await post(edit.ok.fileId, {}), 403);
+  assert.equal(await post(edit.ok.fileId, { origin: 'http://evil.example' }), 403);
+  assert.equal(await post(edit.ok.fileId, { origin: 'null' }), 403);
+  for (const id of [edit.gone.fileId, edit.out.fileId, edit.link.fileId, names.ok, '', null, {}]) assert.equal(await post(id), 404);
+  assert.ok(!fs.existsSync(path.join(root, 'opened')));
+  assert.equal(await post(edit.ok.fileId), 200);
+  assert.equal(fs.readFileSync(path.join(root, 'opened'), 'utf8').trim(), fs.realpathSync.native(names.ok));
+});
+
 test('both formats, live completions, masking, hook and local routes', async t => {
   const { claude, codex, base, start, connect } = await fixture(t);
   const main = path.join(claude, 'one.jsonl'), sub = path.join(claude, 'one/subagents/agent-helper.jsonl');
@@ -347,11 +427,21 @@ test('both formats, live completions, masking, hook and local routes', async t =
   }
   const { events, next } = await connect();
   assert.doesNotMatch(JSON.stringify(events), /private|AKIA123|hidden value/);
+  const url = base+'/events/station/history';
+  assert.equal(await new Promise((resolve,reject)=>http.get(url,{headers:{Host:'foreign.test'}},r=>{
+    resolve(r.statusCode); r.resume();
+  }).on('error',reject)),403);
+  assert.equal((await fetch(url,{method:'POST'})).status,405);
+  const history = await (await fetch(url)).json();
+  assert.doesNotMatch(JSON.stringify(history), /private|AKIA123|hidden value/);
+  assert.equal(history.events.length,events.length);
+  assert.ok(history.events.every(e=>e.at>=history.start && e.at<=history.end));
   assert.deepEqual(events.filter(e => e.k === 'session').map(e => e.project).sort(), ['mill', 'orbit']);
   assert.ok(events.some(e => e.k === 'usage' && e.s === 'one' && e.out === 7));
   assert.ok(events.some(e => e.k === 'cost' && e.usd > 0));
   assert.ok(events.some(e => e.k === 'limits' && e.who === 'codex' && e.five.used === 12 && e.week.used === 30));
   assert.ok(events.some(e => e.k === 'think' && e.ag === 'helper' && e.r === 1));
+  assert.ok(events.some(e => e.k === 'agent' && e.ag === 'helper' && e.model === 'claude-opus-5-5'));
   assert.ok(events.some(e => e.k === 'bg' && e.id === 'job1' && !e.agent));
   assert.ok(events.some(e => e.k === 'result' && e.id === 'j' && e.pending));
   assert.ok(events.some(e => e.k === 'tool' && e.s === 'two' && e.id === 'start' && e.cmd === 'rg word'));

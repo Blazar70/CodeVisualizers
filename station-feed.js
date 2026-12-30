@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { randomBytes, createHmac } = require('node:crypto');
 const ChatContext = require('./chat-context');
 
 const QUIET = 15 * 60_000, MAX = 24, HISTORY = 1500, WINDOW = 2 * 1024 * 1024;
@@ -14,6 +15,10 @@ const mask = x => str(x)
   .replace(/\b(password["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[masked]')
   .replace(/\b(postgres(?:ql)?:\/\/[^:\s/]+:)[^@\s]+@/gi, '$1[masked]@');
 const safe = x => envFile(str(x)) ? '[.env hidden]' : mask(x);
+const within = (dir, file) => {
+  const way = path.relative(dir, file);
+  return !!way && way !== '..' && !way.startsWith('..' + path.sep) && !path.isAbsolute(way);
+};
 const project = cwd => path.basename(cwd.replace(/\\/g, '/'));
 const frame = ev => 'data: ' + JSON.stringify(ev) + '\n\n';
 
@@ -152,13 +157,29 @@ function commandsOf(name, args, input) {
 }
 
 module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) {
+  const salt = randomBytes(32);
   const sessions = new Map(), cursors = new Map(), clients = new Set(), limits = new Map();
+  const files = new Map(); // opaque id -> the edited file. Paths stay in this process.
   const claudeRoot = path.join(os.homedir(), '.claude', 'projects');
   const codexRoot = path.join(os.homedir(), '.codex', 'sessions');
   const short = (x, n = 120) => clip(safe(x), n);
   let history = [], timer, scans = Promise.resolve();
+  // Index by observation time. Transcript timestamps can predate the first viewer.
+  let started;
+  const rewind = [];
+  function trim(now) {
+    let drop = Math.max(0, rewind.length - 20000);
+    if (drop) started = rewind[drop].at;
+    while (rewind[drop]?.at < now - 3600000) drop++;
+    if (drop) rewind.splice(0, drop);
+  }
 
   function publish(e) {
+    if (started != null) {
+      const at = Date.now();
+      rewind.push({ ...e, at });
+      trim(at);
+    }
     if (clients.size) {
       const data = frame(e);
       for (const res of clients) res.write(data);
@@ -312,9 +333,10 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       const next = { project: mask(project(s.cwd)), title: short(title, 140) || prev.title, model: short(model, 80) || prev.model };
       if (Object.keys(next).some(k => next[k] !== prev[k])) s.info = send('session', { tool: prev.tool, partial: prev.partial, ...next });
     }
-    function agent(id, label) {
+    function agent(id, label, model) {
       const old = s.agents.get(id);
-      if (!old || (label && old.label !== label)) send('agent', { ag: id, label: label || id });
+      const next = { ag: id, label: label || old?.label || id, model: short(model, 80) || old?.model };
+      if (!old || old.label !== next.label || old.model !== next.model) send('agent', next);
     }
     function finishAgent(id, status) {
       for (const e of s.tools.values()) {
@@ -353,10 +375,28 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       send('result', { ag: owner, id, err: !!err, ...(pending ? { pending } : { cmd: start?.cmd }) });
       return start;
     }
-    function code(id, file, change) {
-      if (!file || envFile(file) || envFile(str(change.move_path))) return;
+    function code(id, raw, change) {
+      if (!str(raw) || envFile(raw) || envFile(str(change.move_path))) return;
+      const file = fileName(raw);
+      if (!file) return;
       const edit = editLines(change);
-      if (edit.lines.length) send('code', { ag, id, file, ...edit });
+      if (!edit.lines.length) return;
+      const cwd = runFor(s, ag).cwd || s.cwd;
+      // Never derive identity from the shortened display path.
+      let fileId, open;
+      if (path.isAbsolute(raw) || path.isAbsolute(cwd)) {
+        const absolute = path.resolve(cwd, raw);
+        const key = path === path.win32 ? absolute.toLowerCase() : absolute;
+        fileId = createHmac('sha256', salt).update(key).digest('hex');
+        // Never network shares: even looking one up contacts the other computer.
+        if (path.isAbsolute(cwd) && !/^[\\/]{2}/.test(absolute) && within(cwd, absolute)) {
+          open = true;
+          files.delete(fileId);
+          files.set(fileId, { file: absolute, cwd, s: s.id });
+          if (files.size > 2000) files.delete(files.keys().next().value);
+        }
+      }
+      send('code', { ag, id, file, fileId, open, ...edit });
     }
     function finishTurn(status) {
       if (ag) return finishAgent(ag, status);
@@ -366,10 +406,11 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
 
     if (s.info.tool === 'claude') {
       const m = o.message || {}, content = m.content;
+      if (ag && str(o.cwd)) runFor(s, ag).cwd = o.cwd;
       if (!ag) info(o.cwd, o.aiTitle || o.customTitle, o.type === 'assistant' ? m.model : null);
       account(s, o, ag);
       totals(s, t, replay);
-      if (ag && (o.type === 'assistant' || o.type === 'user')) agent(ag);
+      if (ag && (o.type === 'assistant' || o.type === 'user')) agent(ag, null, m.model);
       if (o.type === 'assistant') {
         for (const b of array(content)) {
           if (b?.type === 'thinking') send('think', { ag });
@@ -382,7 +423,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
           const file = mask(d.file) || null;
           if (d.cat === 'shell') tool(b.id, b.name, d.cat, input.description, file, input.command);
           else tool(b.id, b.name, d.cat, d.label, file, d.cmd);
-          if (d.cat === 'edit') code(b.id, file, input);
+          if (d.cat === 'edit') code(b.id, input.file_path || input.notebook_path, input);
         }
         if (m.stop_reason === 'end_turn') finishTurn('completed');
       }
@@ -418,14 +459,15 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     if (!b) return;
     const type = b.type;
     if (o.type === 'session_meta' || o.type === 'turn_context') {
+      if (ag && str(b.cwd)) runFor(s, ag).cwd = b.cwd;
       if (!ag && o.type === 'session_meta') {
         s.exec = [b.originator, b.source].some(value => /^(?:codex[ _-])?exec$/i.test(str(value)));
       }
       if (!ag) info(b.cwd, null, b.model);
       else if (o.type === 'session_meta') {
         const sub = b.source?.subagent;
-        agent(ag, short(str(sub) || sub?.thread_spawn?.agent_nickname, 50));
-      }
+        agent(ag, short(str(sub) || sub?.thread_spawn?.agent_nickname, 50), b.model);
+      } else if (b.model) agent(ag, null, b.model);
       return;
     }
     const calls = runFor(s, ag).calls;
@@ -507,6 +549,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     const edit = item.type === 'FileChange';
     if (!edit && item.type !== 'CommandExecution') return;
     if (!ag && item.cwd) info(item.cwd);
+    if (ag && str(item.cwd)) runFor(s, ag).cwd = item.cwd;
     const parsed = array(item.parsed_cmd);
     const cmd = str(item.command) || str(array(item.command).at(-1)) || str(parsed[0]?.cmd);
     const readOnly = parsed.length && parsed.every(p => /^(read|search|list_files)$/.test(p?.type));
@@ -526,7 +569,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       tool(id, name, cat, label, file, cmd);
     }
     calls.delete(id);
-    if (edit) for (const [file, change] of changes) if (change) code(id, fileName(file), change);
+    if (edit) for (const [file, change] of changes) if (change) code(id, file, change);
     const process = item.process_id == null ? '' : String(item.process_id);
     const running = process && /^(running|in_progress)$/.test(item.status);
     const err = /failed|aborted|declined|cancelled/.test(item.status) || (Number.isFinite(item.exit_code) && item.exit_code !== 0);
@@ -603,13 +646,32 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
   }
 
   return {
+    // Resolve links at the moment of opening: a file may have been replaced since the edit.
+    file(id) {
+      const known = files.get(str(id));
+      if (!known || !sessions.has(known.s)) return;
+      try {
+        const file = fs.realpathSync.native(known.file);
+        if (within(fs.realpathSync.native(known.cwd), file) && !envFile(file) && fs.statSync(file).isFile()) return file;
+      } catch {}
+    },
+    history() {
+      const end = Date.now();
+      trim(end);
+      return { start: Math.max(started ?? end, end - 3600000), end, events: rewind.slice() };
+    },
     connect(req, res) {
       if (!timer) {
         poll();
         timer = setInterval(poll, 400);
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-      res.write(frame({ k: 'batch', events: batch() }));
+      const events = batch();
+      if (started == null) {
+        started = Date.now();
+        for (const e of events) rewind.push({ ...e, at: started, r: 1 });
+      }
+      res.write(frame({ k: 'batch', events }));
       clients.add(res);
       const keepAlive = setInterval(() => res.write(': ka\n\n'), 15000);
       res.on('close', () => {

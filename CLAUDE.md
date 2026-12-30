@@ -1,6 +1,6 @@
 # Working on this project
 
-`server.js` tails Claude Code transcripts and streams events to the pages in `public/`. No dependencies and no build step for the pages: edit them directly, then reload. Ironworks is the default page; Grimm (`grimm.html`) and the Kitchen (`kitchen.html`) are separate worlds. The only page script they share is the Tools tab (`extras.js`), so check all three after changing that.
+`server.js` tails Claude Code transcripts and streams events to the pages in `public/`. No dependencies and no build step for the pages: edit them directly, then reload. Ironworks is the default page; Grimm (`grimm.html`) and the Kitchen (`kitchen.html`) are separate worlds. They share the Tools tab (`extras.js`) and the chat-size advice (`chat-size.js`, also used by the Station), so check all of them after changing those.
 
 ## Ironworks: where things are
 
@@ -29,6 +29,20 @@ node tools/ironworks/check.mjs strip nap 3 9   pictures of a movement from two s
 - Poses it has already found free of contact are skipped, unless the pose, the furniture nearby or another robot nearby has changed. `--fresh` ignores that memory.
 - `tools/ironworks/check/known.json` lists problems accepted for now. After fixing one, run `--accept` so it can't come back unnoticed. Never use `--accept` to get rid of a new problem.
 - What it can't judge is style: whether a pose looks natural or a room looks good. Look at a strip for that.
+
+## Vesper Station
+
+`station-feed.js` follows every Claude and Codex session and serves `/events/station`. In `public/`: `station-state.js` (rules, no drawing), `station-map.js` (rooms and routes), `station-art.js` (sprites), `station-light.js` (lighting), `station.js` (page), `station-demo.js` (`?demo=busy&seed=42`).
+
+```
+node --test tools/launcher.test.mjs
+node --test tools/station/feed.test.mjs   private server and made-up transcripts
+node tools/station/test.mjs               rules and walking
+node tools/station/check.mjs              about 45 s, real browser. Run it alone: it measures frame time
+```
+
+- Screenshots for the README: demo only, never live sessions.
+- A full path never goes to the page. It gets an opaque id, and `station.file(id)` checks it again before opening.
 
 ## Things that have cost time before
 

@@ -109,6 +109,7 @@ function parse(line, agentFromFile, liveChat) {
   if (line.length < 2 || line.slice(0, 40).includes('"type":"api-request')) return [];
   let o;
   try { o = JSON.parse(line); } catch { return []; }
+  if (!o || typeof o !== 'object') return [];
   const out = [];
   if (o.cwd && !o.isSidechain && o.cwd !== cwd) {
     cwd = o.cwd;
@@ -378,6 +379,17 @@ function api(req, res) {
     try { return sendJson(res, { open: launcher.saved() }); }
     catch { return sendJson(res, { error: 'could not read preference' }, 500); }
   }
+  if (u.pathname === '/api/station/open' && req.method === 'POST') { // starts a program, so only a page served by this server may ask
+    if (!LOCAL_HOST.test((req.headers.origin || '').replace(/^http:\/\//, ''))) { res.writeHead(403); return res.end(); }
+    let body = ''; req.on('data', d => { body += d; if (body.length > 2000) req.destroy(); });
+    return req.on('end', async () => {
+      let id; try { id = JSON.parse(body)?.id; } catch { return sendJson(res, { error: 'bad body' }, 400); }
+      const file = station.file(id);
+      if (!file) return sendJson(res, { error: 'not available' }, 404);
+      try { await launcher.openFile(file); } catch { return sendJson(res, { error: 'could not open VS Code' }, 500); }
+      sendJson(res, { ok: true });
+    });
+  }
   if ((u.pathname === '/api/follow' || u.pathname === '/api/open') && req.method === 'POST') {
     const origin = req.headers.origin; if (origin && !LOCAL_HOST.test(origin.replace(/^https?:\/\//, ''))) { res.writeHead(403); return res.end(); }
     let body = ''; req.on('data', d => { body += d; if (body.length > 2000) req.destroy(); });
@@ -400,8 +412,13 @@ function api(req, res) {
 const INDEX = path.join(__dirname, 'public', 'index.html');
 const server = http.createServer((req, res) => {
   const route = req.url.split('?')[0];
-  if (route === '/events/station') {
+  if (route === '/events/station' || route === '/events/station/history') {
     if (!LOCAL_HOST.test(req.headers.host || '')) { res.writeHead(403); return res.end(); }
+    if (route === '/events/station/history') {
+      if (req.method !== 'GET') { res.writeHead(405); return res.end(); }
+      res.setHeader('Cache-Control', 'no-store');
+      return sendJson(res, station.history());
+    }
     return station.connect(req, res);
   }
   if (route === '/station' || /^\/station(?:-[\w.-]+)?\.js$/.test(route)) {
@@ -412,6 +429,7 @@ const server = http.createServer((req, res) => {
     return fs.createReadStream(file).pipe(res);
   }
   if (req.url.startsWith('/events')) {
+    if (!LOCAL_HOST.test(req.headers.host || '')) { res.writeHead(403); return res.end(); }
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.write(`data: ${JSON.stringify({ k: 'batch', events: context ? [...history, context] : history })}\n\n`);
     if (limits) res.write(`data: ${JSON.stringify(limits)}\n\n`);

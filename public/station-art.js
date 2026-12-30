@@ -544,7 +544,7 @@ function robot(a,t,selected) {
     } else if (id==='hangar') box(x+9,b-10,2,9,amber)
   }
 }
-function motor(p,t,now,rotor) {
+function motor(p,t,now,rotor,slow) {
   const {x,y} = p.motor
   if (p.error) {
     oval(x,y-4,7,7,'#ce302d')
@@ -557,6 +557,7 @@ function motor(p,t,now,rotor) {
     return
   }
   c.drawImage(rotor,x-9,y-12)
+  if (slow) lamp(x-3,y+5,'#ffad35',10+round(3*sin(t/480)))
 }
 function spin(t) {
   const x=9,y=12
@@ -716,6 +717,13 @@ export function renderer(screen) {
     }
     const {gauge}=frame
     reactor(gauge)
+    if (now<world.clashUntil) {
+      const {x,y,w}=rooms.forge
+      c.shadowColor='#ff5d32'
+      c.shadowBlur=14
+      lamp(x+w/2-9,y+14,'#ff5935',18)
+      c.shadowBlur=0
+    }
     for (const {pad:{x,y}} of world.sessions.values()) {
       if (visible(x,y)) pedestal(x,y,gauge.color,crew.some(a=>a.x===x&&a.y===y),world.sessions.size>3)
     }
@@ -727,7 +735,7 @@ export function renderer(screen) {
       c=rotor.getContext('2d')
       spin(t)
       c=ctx
-      for (const p of jobs) if (visible(p.motor.x,p.motor.y,55)) motor(p,t,now,rotor)
+      for (const p of jobs) if (visible(p.motor.x,p.motor.y,55)) motor(p,t,now,rotor,world.slow(p,now))
     }
     for (const a of crew.sort((a,b)=>a.y-b.y)) if (!a.flight && visible(a.x,a.y)) drawRobot(a,t,a.id===follow)
     light.finish(ctx,frame,jobs,ships,t,low,reduce)

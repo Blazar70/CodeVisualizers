@@ -63,6 +63,17 @@ function launch(url) {
   if (windows) return run('rundll32.exe', ['url.dll,FileProtocolHandler', url], { windowsHide: true });
   return run(process.platform === 'darwin' ? 'open' : 'xdg-open', [url]);
 }
+// Every separator and special character is encoded, and no shell sees the result.
+function fileUrl(file) {
+  const parts = (windows ? file.replace(/\\/g, '/') : file.slice(1)).split('/');
+  if (windows ? !/^[a-z]:$/i.test(parts[0]) || parts.slice(1).some(p => p.includes(':')) : file[0] !== '/') return;
+  return 'vscode://file/' + parts.map((p, i) => windows && !i ? p : encodeURIComponent(p)).join('/');
+}
+async function openFile(file, open = launch) {
+  const url = fileUrl(file);
+  if (!url) throw Error('Unsupported path');
+  await open(url);
+}
 async function openPage(args, port, { check = installed, open = launch, warn = console.warn } = {}) {
   const mode = await choose(args).catch(() => 'browser');
   if (mode === 'none') return;
@@ -112,4 +123,4 @@ async function install(cli = code) {
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 }
 
-module.exports = { choose, openPage, saved, save, valid, install };
+module.exports = { choose, openPage, openFile, saved, save, valid, install };

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Vesper Station</title>
+<title>The Station</title>
 <link rel="icon" href="data:,">
 <style>
 :root {color-scheme:dark; --ink:#071115; --line:#284341; --text:#e3f5ed; --soft:#a3beb7;
@@ -34,9 +34,29 @@ h1 svg {width:32px;height:32px;color:var(--green);filter:drop-shadow(0 0 6px #55
 #settings [role=switch]:after {content:'';width:32px;height:18px;border-radius:10px;background:radial-gradient(circle at 9px 50%,white 6px,transparent 7px) #39504d}
 #settings [aria-checked=true]:after {background:radial-gradient(circle at 23px 50%,var(--ink) 6px,transparent 7px) var(--green)}
 #settings [disabled] {opacity:.5;cursor:default}
+#settings nav {border-top:1px solid var(--line);margin-top:12px;padding-top:8px;display:grid;grid-template-columns:1fr 1fr;gap:4px}
+#settings a {color:#c9e8da;padding:5px 0;text-underline-offset:3px}
+#settings a:hover {color:var(--green)}
 #totals {color:var(--soft);font-size:12px;white-space:nowrap}
 #totals span {display:block}
 #activity {display:none}
+#filter,#projects,#activity.outside {background:#0b201fee;border:1px solid #446e5d;border-radius:4px;color:var(--green)}
+#filter {position:absolute;top:10px;left:12px;padding:6px 10px;max-width:43%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#filter.filtered {border-color:#ffcd81;color:#ffcd81}
+#timeline {position:absolute;top:52px;left:12px;width:min(480px,calc(100% - 24px));padding:9px 12px;background:#09191bfa;border:1px solid #b08247;border-radius:5px;color:#ffce86;box-shadow:0 6px 22px #0007;z-index:1}
+#timeline .controls {display:flex;align-items:center;gap:6px}
+#timeline button {border:1px solid #6e5739;border-radius:3px;padding:4px 7px}
+#timeline button[aria-pressed=true],#timeline button:hover {background:#ffce86;color:#211406}
+#timeline output {margin-left:auto;font-size:12px}
+#scrub {appearance:none;width:100%;height:6px;background:#654e33;border-radius:4px;cursor:pointer;margin:12px 0}
+#scrub::-webkit-slider-thumb {appearance:none;width:12px;height:16px;background:#ffce86;border-radius:3px}
+#scrub::-moz-range-thumb {width:12px;height:16px;background:#ffce86;border:0;border-radius:3px}
+#signal[data-kind=replay] {color:#ffce86}
+#projects {margin:0;inset:auto;top:calc(anchor(bottom) + 4px);left:anchor(left);padding:4px;max-height:60vh;max-width:80vw}
+#projects button {display:block;width:100%;text-align:left;padding:7px 10px;overflow-wrap:anywhere}
+@media(min-width:900px) {
+  #activity.outside {display:block;position:fixed;bottom:14px;left:172px;max-width:calc(100vw - var(--rail) - 390px);padding:8px;color:#ffcd81;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
 #zoom {min-width:48px;text-align:center;color:var(--soft)}
 .counts {width:calc(var(--rail) - 16px);border-left:1px solid var(--line);height:100%;padding-left:16px;justify-content:space-between;gap:4px}
 .counts b {color:var(--green);font-size:16px}
@@ -54,9 +74,16 @@ main {position:fixed;inset:58px var(--rail) 0 0;overflow:hidden}
 aside {position:fixed;inset:58px 0 0 auto;width:var(--rail);background:#091516;border-left:1px solid var(--line);display:flex;flex-direction:column;overflow:auto}
 section {display:flex;flex-direction:column;min-height:38px;flex:none}
 section.open {flex:1 1 0;min-height:120px}
-#agents.open {flex:1.95 1 0;min-height:284px}
+#agents.open {flex:1.95 1 0;min-height:250px}
 #code.open {flex:1.4 1 0}
+@media(min-height:880px) and (min-width:900px) {#code.open {min-height:176px}}
 #limits.open {flex:0 0 auto;min-height:auto;max-height:43vh}
+.divider {display:none}
+@media(min-width:900px) {
+  aside :is(#agents,#code,#processes,#limits).open[style*="--size"] {flex:0 0 var(--size);min-height:90px;max-height:none}
+  .divider {display:block;flex:none;height:6px;cursor:row-resize;touch-action:none;background:linear-gradient(#527970,#527970) center/34px 2px no-repeat}
+  .divider:hover,.divider:focus-visible {background-color:#295449;outline:1px solid #8bf9b4}
+}
 .heading {flex:none;background:var(--bar);border-block:1px solid var(--line);color:var(--green);height:38px}
 .tab {flex:1;gap:9px;text-transform:uppercase;font-weight:bold;letter-spacing:1.3px;height:100%;padding:0 13px;text-align:left}
 .tab small {color:#afcec2;letter-spacing:0;font-size:12px}
@@ -68,10 +95,14 @@ section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!im
 .row {width:100%;gap:10px;min-height:33px;padding:6px 13px;text-align:left;border-bottom:1px solid #1c2f30}
 .row .dot {margin:0 3px}
 #agents .row {padding-block:4px;position:relative}
+#agents .groupStart {box-shadow:inset 0 1px #42645d;background-color:#102525}
+#agents .groupStart:hover,#agents .groupStart[aria-pressed=true] {background-color:#1d3b36}
+#agents .nested {padding-left:30px}
+#agents .nested .dot {width:5px;height:5px}
 #agents .row time {position:absolute;top:4px;right:13px}
 #agents .data > span {padding-right:60px}
 .data {min-width:0;flex:1}
-.data span,.file span,.foot span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.data span,.file .name,.foot span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .data .sub,.muted,time {color:var(--soft);font-size:12px}
 .sessionMeta {display:flex;align-items:baseline;gap:8px}
 .sessionMeta .usage {flex:0 0 auto;max-width:100%}
@@ -81,9 +112,8 @@ section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!im
 [data-level="1"] {--tone:#ffda84}
 [data-level="2"] {--tone:#ff9d82}
 .agentStatus,.chatRow {display:flex;align-items:center;gap:6px}
-.agentStatus .sub {flex:1;min-width:44px}
-.chatRow {color:var(--tone);min-width:0}
-.chatRow[data-level="1"] {font-size:11px}
+.agentStatus .sub {flex:1;min-width:50%}
+.chatRow {color:var(--tone);min-width:0;font-size:11px;gap:4px}
 .chatRow .chatTrack {flex:none;width:28px}
 .chatRow span:empty {display:none}
 .chatRow:has(span:empty) .chatTrack {width:58px}
@@ -96,18 +126,40 @@ section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!im
 .chatBlock .chatTrack,.chatBlock strong,.chatNote,.chatSize {grid-column:1/-1}
 .chatBlock strong {color:var(--tone)}
 .chatNote {color:var(--soft)}
+#card {position:absolute;right:12px;top:12px;width:min(310px,45%);max-height:calc(100% - 76px);overflow:auto;background:#09191bf7;border:1px solid #548470;border-radius:6px;box-shadow:0 8px 32px #010808aa;overflow-wrap:anywhere}
+#card .heading {position:sticky;top:0;padding-left:12px;justify-content:space-between}
+#agentName,.step span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#details {padding:10px 12px;line-height:1.6}
+#details .chatBlock {padding:8px 0}
+#details .sub,.step {color:var(--soft);font-size:12px}
+#details h3,.model {color:var(--green);font-size:12px;text-transform:uppercase;letter-spacing:1px;margin:0}
+#details h3 {margin-top:10px}
+.step {display:flex;justify-content:space-between;gap:8px}
+.helper {border:1px solid var(--line);padding:3px 6px;margin:3px 4px 0 0;border-radius:4px}
 .row time {flex:none}
 .row .hot,.bad {color:#ffa18a}
 .row .good {color:var(--green)}
 .row .status {font-size:12px;flex:none}
+.row .slow {color:#ffbf64;background:#432c12;padding:2px 4px;border-radius:3px}
+@media(prefers-reduced-motion:no-preference) {
+  .row .slow {animation:amber 3s ease-in-out infinite}
+  @keyframes amber {50% {box-shadow:0 0 11px #ffa83280;background:#583918}}
+}
 .job {display:flex;align-items:center}
 .job .row {flex:1;min-width:0}
 .job .clear {margin-right:8px;color:#ffa18a;border:1px solid var(--line);padding:4px 6px;border-radius:4px}
 .job [aria-pressed=true] .data span {white-space:pre-wrap;overflow-wrap:anywhere}
 .tab small.bad,#activity.bad {color:#ffa18a}
 .muted {margin:12px 14px}
+.history {display:flex;align-items:center;gap:7px;padding:5px 12px 0;font-size:12px;color:var(--soft)}
+.history #author {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.history button {border:1px solid var(--line);border-radius:4px;min-width:28px;padding:2px 6px;color:var(--green)}
+.history button:disabled {opacity:.45;cursor:default}
+#newest {margin-left:auto}
+.clash {margin:6px 12px 0;border-left:3px solid #ff805c;background:#40221c;color:#ffbd9f;font-size:12px;padding:4px 7px;overflow-wrap:anywhere}
 .file {padding:7px 12px;gap:8px;position:sticky;top:0;background:#0e1d20;border-bottom:1px solid var(--line)}
-.file span {flex:1;direction:rtl;text-align:left;unicode-bidi:plaintext}
+.file .name {flex:1;min-width:0;direction:rtl;text-align:left;unicode-bidi:plaintext}
+.file button.name {padding:0;border:0;background:none;min-height:24px;text-decoration:underline;text-underline-offset:3px}
 .file b {color:var(--green)}
 .file .bad {color:#ff9d94}
 pre {margin:0;min-width:max-content;font:13px/1.5 Consolas,monospace;tab-size:2;color:#d0e1e0;padding-block:5px}
@@ -121,6 +173,9 @@ pre div {padding:0 12px}
 .meter .reset {width:112px;text-align:right;color:var(--soft)}
 .foot {justify-content:space-between;font-size:12px;padding:7px 13px 0}
 .foot span {color:var(--soft)}
+#codeBody .foot {gap:8px}
+#codeBody .foot :last-child {flex:none}
+.any {text-decoration:underline;text-underline-offset:3px;color:var(--green)}
 #limits .content {padding-bottom:9px}
 dialog {padding:0;width:min(90vw,960px);max-height:86vh;color:var(--text);background:#071316;border:1px solid #58977d;box-shadow:0 14px 60px #0009}
 dialog::backdrop {background:#02080cc9}
@@ -132,6 +187,8 @@ dialog .content {max-height:calc(86vh - 42px)}
   .counts {display:none}
 }
 @media(max-width:899px) {
+  #card {inset:auto 0 0;width:auto;max-height:45%;border-radius:9px 9px 0 0}
+  body:has(section.open) #card,main:has(#card:not([hidden])) :is(#mini,#stop) {display:none}
   main {inset:52px 0 78px}
   #activity {display:block;position:fixed;inset:auto 0 46px;width:100%;height:32px;padding:0 12px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--green);background:#102323;border-top:1px solid var(--line)}
   #activity:hover {background:#1d3b36}
@@ -177,6 +234,7 @@ dialog .content {max-height:calc(86vh - 42px)}
   <div role="status" class="mode" id="signal">Connecting</div>
   <div id="totals"><span id="tokens"></span><span id="cost"></span></div>
   <div class="tools">
+    <button id="rewind" aria-label="Rewind" aria-expanded="false" aria-controls="timeline" title="Rewind"><svg viewBox="0 0 20 20"><path d="M3 3v5h5M3 8a7 7 0 1 1 1 7M10 6v5l3 2"/></svg></button>
     <button id="minus" aria-label="Zoom out" title="Zoom out (−)"><svg viewBox="0 0 20 20"><path d="M3 10h14"/></svg></button>
     <span id="zoom"></span>
     <button id="plus" aria-label="Zoom in" title="Zoom in (+)"><svg viewBox="0 0 20 20"><path d="M3 10h14M10 3v14"/></svg></button>
@@ -194,12 +252,30 @@ dialog .content {max-height:calc(86vh - 42px)}
     <small id="autoLow" role="status" hidden>Switched to Low because frames took over 12 ms. You can switch back to Full.</small>
   </div>
   Open in<div id="openIn"></div>
+  <nav aria-label="Other worlds">
+    <a href="/">Ironworks</a><a href="/grimm">Grimm</a>
+    <a href="/kitchen">Kitchen</a><a href="/casebook">Casebook</a>
+  </nav>
 </div>
 <main>
   <canvas id="world" aria-label="Station map. Drag to pan, wheel or plus and minus to zoom, 0 to fit, F to follow, Escape to stop."></canvas>
+  <button id="filter" popovertarget="projects">All projects ▾</button>
+  <div id="projects" popover></div>
+  <div id="timeline" hidden>
+    <div class="controls"><strong>Replay</strong><output id="range"></output></div>
+    <input type="range" id="scrub" aria-label="Replay time" step="1">
+    <div class="controls">
+      <button id="pause">Pause</button><button value="1">1×</button><button value="4">4×</button><button value="16">16×</button>
+      <output id="clock"></output><button id="goLive">Live</button>
+    </div>
+  </div>
   <button id="mini" aria-label="Jump on minimap" title="Jump on minimap"><canvas id="radar" width="272" height="192"></canvas></button>
   <p id="quiet" hidden>Nothing running. Start Claude or Codex and it appears here.</p>
   <button id="stop" hidden aria-label="Stop following"></button>
+  <div id="card" hidden role="region" aria-label="Agent details">
+    <div class="heading"><strong id="agentName"></strong><button class="close" id="closeCard" aria-label="Close agent card">×</button></div>
+    <div id="details"></div>
+  </div>
 </main>
 <button id="activity"></button>
 <aside aria-label="Station monitors"></aside>

@@ -1,12 +1,15 @@
 import { W, H, rooms, links } from './station-map.js'
-import { Station, elapsed, name, needsUser, shouldAlert } from './station-state.js'
+import { Station, Replay, elapsed, name, needsUser, shouldAlert } from './station-state.js'
 import { renderer, paint } from './station-art.js'
 import { frameMeter, fuel } from './station-light.js'
 import { demo } from './station-demo.js'
 import { chatBlock } from './chat-size.js'
 
 const $ = id => document.getElementById(id)
-const world = new Station(), screen = $('world'), draw = renderer(screen)
+const live = new Station(), screen = $('world'), draw = renderer(screen)
+let station=live, world=station, project
+let replay, connection
+const nowAt=()=>replay?.time ?? Date.now()
 const compact = matchMedia('(max-width:899px)'), reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const params = new URLSearchParams(location.search)
 const cam = {x:W/2,y:H/2,z:1}
@@ -29,10 +32,75 @@ function icon(button,path) {
   svg.append(p)
   button.append(svg)
 }
+let layout={}
+try { layout=JSON.parse(localStorage.getItem('station-panels')) || {} } catch {}
+function saveLayout() {
+  try { localStorage.setItem('station-panels',JSON.stringify(layout)) } catch {}
+}
 function openPanel(panel,open) {
   if (compact.matches && open) for (const other of Object.values(panels)) if (other!==panel) openPanel(other,false)
   panel.section.classList.toggle('open',open)
   panel.tab.setAttribute('aria-expanded',open)
+  if (!compact.matches) {
+    layout[panel.section.id].closed=!open
+    saveLayout()
+    dividers()
+  }
+}
+function dividers() {
+  let next
+  for (const panel of Object.values(panels).reverse()) {
+    const {section,grip}=panel
+    const open=section.classList.contains('open')
+    panel.next=next
+    grip.hidden=!open || !next
+    if (!grip.hidden) {
+      grip.setAttribute('aria-valuenow',section.offsetHeight)
+      grip.setAttribute('aria-valuemax',section.offsetHeight+next.offsetHeight-90)
+    }
+    if (open) next=section
+  }
+}
+function divider(panel,title) {
+  const {section}=panel
+  const grip=panel.grip=node('div',section.parentElement,'divider')
+  grip.tabIndex=0
+  grip.setAttribute('role','separator')
+  grip.setAttribute('aria-label','Resize '+title)
+  grip.setAttribute('aria-controls',section.id)
+  grip.setAttribute('aria-valuemin',90)
+  let start
+  function resizeBy(delta) {
+    const next=panel.next
+    const change=Math.max(90-section.offsetHeight,Math.min(delta,next.offsetHeight-90))
+    for (const [el,size] of [[section,section.offsetHeight+change],[next,next.offsetHeight-change]]) {
+      layout[el.id].height=size
+      el.style.setProperty('--size',size+'px')
+    }
+    dividers()
+    saveLayout()
+  }
+  grip.onpointerdown=e=>{
+    if (e.button!==0) return
+    grip.setPointerCapture(e.pointerId)
+    start=e.clientY-section.offsetHeight
+  }
+  grip.onpointermove=e=>{
+    if (grip.hasPointerCapture(e.pointerId)) resizeBy(e.clientY-start-section.offsetHeight)
+  }
+  grip.onkeydown=e=>{
+    if (e.key!=='ArrowUp' && e.key!=='ArrowDown') return
+    e.preventDefault()
+    resizeBy(e.key==='ArrowUp'?-12:12)
+  }
+  grip.ondblclick=()=>{
+    for (const el of [section,panel.next]) {
+      delete layout[el.id].height
+      el.style.removeProperty('--size')
+    }
+    dividers()
+    saveLayout()
+  }
 }
 for (const [title,path] of [
   ['Agents','M3 6h14v10H3zM10 2v4M6 10h2m4 0h2M6 13h8'],
@@ -58,11 +126,36 @@ for (const [title,path] of [
     dialog.querySelector('button').onclick=()=>dialog.close()
     dialog.onclose=()=>section.append(body)
   }
-  openPanel(panel,!compact.matches)
+  layout[id] ??= {}
+  if (layout[id].height>=90) section.style.setProperty('--size',layout[id].height+'px')
+  divider(panel,title)
+  openPanel(panel,!compact.matches && !layout[id].closed)
 }
-compact.onchange=()=>Object.values(panels).forEach(p=>openPanel(p,!compact.matches))
+compact.onchange=()=>Object.values(panels).forEach(p=>openPanel(p,!compact.matches && !layout[p.section.id].closed))
+const monitor=new ResizeObserver(dividers)
+for (const p of Object.values(panels)) monitor.observe(p.section)
 
 const owner = a => name(a)+' · '+a.session.project
+function filter(value) {
+  reading=null
+  project=value
+  world=station.view(project)
+  $('filter').textContent=project==null?'All projects ▾':'Only '+(project || 'Untitled')+' ▾'
+  $('filter').classList.toggle('filtered',project!=null)
+  $('projects').hidePopover()
+  lastRevision=-1
+  fit()
+  updateTitle()
+}
+$('projects').onbeforetoggle=e=>{
+  if (e.newState!=='open') return
+  $('projects').replaceChildren()
+  for (const value of new Set([undefined,...[...station.sessions.values()].map(s=>s.project)])) {
+    const button=node('button',$('projects'),null,value==null?'All projects':value || 'Untitled')
+    button.setAttribute('aria-pressed',value===project)
+    button.onclick=()=>filter(value)
+  }
+}
 const tokens = n => (n || 0).toLocaleString('en-US')+' tokens'
 const cost = usd => !usd ? 'Cost unknown' : usd<.005 ? '<$0.01' : '$'+usd.toFixed(2)
 for (const event of ['pointerleave','focusout']) panels.agents.body.addEventListener(event,()=>{lastSecond=-1})
@@ -102,12 +195,13 @@ function agents(now) {
     if (advice) {
       chat.dataset.level=advice.level
       chat.firstChild.firstChild.style.width=Math.min(100,advice.fill*100)+'%'
-      chat.lastChild.textContent=advice.level ? advice.text : ''
+      chat.lastChild.textContent=advice.level ? (s.tool==='codex'?'New chat':'Clear')+(advice.level===2?' now':' soon') : ''
       chat.title=advice.text+' · '+advice.title
       chat.setAttribute('aria-label',chat.title)
     }
     meta.hidden=a.ag!=null
-    ident.textContent=owner(a)
+    row.classList.toggle('nested',a.ag!=null)
+    ident.textContent=a.ag==null ? (s.project || 'Untitled')+' · '+name(a) : '↳ '+name(a)
     title.textContent=a.ag==null ? s.title || '' : ''
     task.textContent=(failed.has(a.id) && !a.ask?'Failed · ':'')+a.task
     task.classList.toggle('hot',a.ask || failed.has(a.id))
@@ -117,13 +211,43 @@ function agents(now) {
     row.setAttribute('aria-pressed',a.id===follow)
   }
   for (const el of old.values()) el.remove()
+  let previous
+  for (const row of body.children) {
+    const current=world.crew.get(row.dataset.id).session.project
+    row.classList.toggle('groupStart',current!==previous)
+    previous=current
+  }
   if (!world.crew.size) node('p',body,'muted','No agents on board')
 }
+function agentCard(a) {
+  const card=$('card')
+  card.hidden=!a
+  if (!a) return
+  const s=a.session, body=$('details')
+  $('agentName').textContent=owner(a)
+  body.replaceChildren()
+  node('div',body,'model',a.model || (a.ag!=null && s.model?'Session · ':'')+(s.model || 'Model unknown'))
+  node('div',body,null,s.title || 'Untitled session')
+  node('div',body,'sub','Session · '+tokens(s.out)+' · '+cost(s.usd)+(s.partial?' since opened':''))
+  if (s.advice) chatBlock(node('div',body,'chatBlock'),s.project,s.advice)
+  else node('div',body,'sub','Chat size unknown')
+  node('h3',body,null,'Recent steps')
+  if (!a.steps.length) node('div',body,'sub','No steps yet')
+  for (const step of a.steps) {
+    const row=node('div',body,'step')
+    node('span',row,null,step.text).title=step.text
+    node('b',row,step.result==='Failed'?'bad':'',step.result)
+  }
+  const helpers=[...world.crew.values()].filter(h=>h.session===s && h.ag!=null && !h.leaving)
+  node('h3',body,null,'Helpers · '+helpers.length)
+  for (const h of helpers) node('button',body,'helper',name(h)).onclick=()=>track(h.id)
+}
+$('closeCard').onclick=()=>track()
 function selectProcess(p) {
   selected=p
-  world.clear(p)
+  station.clear(p)
   openPanel(panels.processes,true)
-  processes(Date.now())
+  processes(nowAt())
   panels.processes.body.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'})
   dirty=true
 }
@@ -153,6 +277,10 @@ function processes(now) {
     const show=selected===p
     status.className='status '+(p.error?'bad':'good')
     status.textContent=p.end==null ? (show?'Running':'●') : p.error?'Failed':'OK'
+    if (world.slow(p,now)) {
+      status.className='status slow'
+      status.textContent='Unusually long'
+    }
     data.firstChild.textContent=show ? p.cmd || p.label : p.label
     data.lastChild.textContent=show ? owner(p.agent) : ''
     time.textContent=elapsed((p.end??now)-p.t)
@@ -161,35 +289,79 @@ function processes(now) {
     row.onclick=()=>selectProcess(p)
     clear.hidden=!p.unseen
     clear.setAttribute('aria-label','Clear failure '+p.label)
-    clear.onclick=()=>{world.clear(p);row.focus()}
+    clear.onclick=()=>{station.clear(p);row.focus()}
   }
   for (const el of old.values()) el.remove()
   if (!body.childElementCount) node('p',body,'muted','No processes')
 }
 function activity() {
-  const item=world.activity(), strip=$('activity')
+  const urgent=project!=null && station.activity(project), strip=$('activity')
+  const item=urgent && (urgent.unseen || needsUser(urgent) || urgent.session.advice?.level===2) ? urgent : world.activity()
+  strip.classList.toggle('outside',!!item && project!=null && (item.agent || item).session.project!==project)
   strip.disabled=!item
   strip.classList.toggle('bad',!!item && (item.unseen || needsUser(item)))
   if (!item) strip.textContent='No activity'
   else if (item.unseen) strip.textContent=owner(item.agent)+' · Failed '+item.label
   else if (!item.ask && item.ag==null && item.session.advice?.level===2) strip.textContent='🧹 '+item.session.advice.text+' · '+owner(item)
   else strip.textContent=owner(item)+' · '+(needsUser(item) ? item.task : item.action?.text || item.task)
-  strip.onclick=()=>item.unseen ? selectProcess(item) : track(item.id)
+  strip.onclick=()=>{
+    if (strip.classList.contains('outside')) filter()
+    if (item.unseen) selectProcess(item)
+    else track(item.id)
+  }
 }
-function showEdit(a) {
-  const {body}=panels.code, edit=a?.edit
-  if (lastEdit===edit && body.childElementCount && edit) return
+let reading
+function showEdit() {
+  const {body}=panels.code
+  const edits=world.edits(follow), current=reading || edits.at(-1)
+  const a=current?.agent || world.crew.get(follow), edit=current?.edit
+  // Keep the displayed content even when it rolls out of the last twenty.
+  const index=edits.indexOf(current)
+  const navigate=()=>{
+    $('clash').hidden=!current.clash
+    if (current.clash) $('clash').textContent='Same file · '+owner(a)+' + '+owner(current.clash)
+    $('position').textContent=index<0?'Older edit':(index+1)+' of '+edits.length
+    $('back').disabled=index<=0
+    $('forward').disabled=index>=edits.length-1
+    $('newest').disabled=!reading
+    $('back').onclick=()=>{reading=edits[index-1];showEdit()}
+    $('forward').onclick=()=>{reading=edits[index+1];showEdit()}
+    $('newest').onclick=()=>{reading=null;showEdit()}
+  }
+  if (lastEdit===edit && edit) return navigate()
+  const focused=body.contains(document.activeElement) ? document.activeElement.id : ''
   lastEdit=edit
   body.replaceChildren()
   if (!edit) return node('p',body,'muted',a?'No edits yet from '+name(a):'Waiting for an edit')
-  node('div',body,'foot',name(a)+' · '+a.session.project)
+  const nav=node('div',body,'history')
+  for (const [id,label,text] of [['back','Previous edit','‹'],['position'],['forward','Next edit','›'],['author'],['newest','Newest edit','Newest']]) {
+    const el=node(label?'button':'span',nav,null,text)
+    el.id=id
+    if (label) el.setAttribute('aria-label',label)
+  }
+  node('div',body,'clash').id='clash'
+  navigate()
+  $('author').textContent=$('author').title=owner(a)
+  if (follow) {
+    const any=node('button',nav,'any','Any agent')
+    any.onclick=()=>track()
+    nav.insertBefore(any,$('newest'))
+  }
   const file=node('div',body,'file')
-  node('span',file,null,edit.file).title=edit.file
+  const title=node(edit.open?'button':'span',file,'name',edit.file)
+  title.title=edit.file+(edit.open?' · Open in VS Code':'')
+  if (edit.open) title.onclick=async()=>{
+    title.disabled=true
+    const res=await fetch('/api/station/open',{method:'POST',body:JSON.stringify({id:edit.fileId})}).catch(()=>{})
+    title.disabled=false
+    if (!res?.ok) title.textContent='Could not open this file'
+  }
   node('b',file,null,'+'+edit.added)
   node('b',file,'bad','−'+edit.removed)
   const code=node('pre',body)
   for (const line of edit.lines) node('div',code,line.c==='+'?'add':line.c==='-'?'del':'',line.c+' '+line.x)
   body.scrollTop=body.scrollLeft=0
+  if (focused) $(focused)?.focus({preventScroll:true})
 }
 function limits() {
   const {body}=panels.limits
@@ -234,9 +406,12 @@ function update(now) {
   $('cost').textContent=cost(usd)+(partialCost?' since opened':'')+' · Claude only'
   agents(now)
   processes(now)
-  if (compact.matches) activity()
-  showEdit(world.editor(follow))
-  if (lastRevision!==world.revision) limits()
+  activity()
+  showEdit()
+  if (lastRevision!==world.revision) {
+    limits()
+    agentCard(world.crew.get(follow))
+  }
   lastRevision=world.revision
   lastSecond=Math.floor(now/1000)
 }
@@ -248,6 +423,7 @@ function clamp() {
   dirty=true
 }
 function track(id) {
+  if (id!==follow) reading=null
   follow=id
   lastRevision=-1
   const a=world.crew.get(id)
@@ -292,7 +468,7 @@ resize()
 $('fit').onclick=fit
 $('plus').onclick=()=>zoom(1.25)
 $('minus').onclick=()=>zoom(.8)
-$('follow').onclick=()=>track(follow ? null : world.busiest(Date.now())?.id)
+$('follow').onclick=()=>track(follow ? null : world.busiest(nowAt())?.id)
 $('stop').onclick=()=>track()
 const meter=frameMeter()
 let low=false, switched=false
@@ -327,7 +503,7 @@ $('settings').ontoggle=async e=>{
 window.addEventListener('keydown',e=>{
   if (dialog.open || $('settings').matches(':popover-open') || e.metaKey || e.ctrlKey || e.altKey) return
   switch (e.key.toLowerCase()) {
-    case 'f': track(world.busiest(Date.now())?.id); break
+    case 'f': track(world.busiest(nowAt())?.id); break
     case 'escape': track(); break
     case '0': fit(); break
     case '+': case '=': zoom(1.25); break
@@ -361,7 +537,7 @@ function updateHover(refresh=false) {
   hover=target
   screen.style.cursor=hover?'pointer':''
   screen.title=reactor ? 'Reactor · '+fuel(world.limits).title+(hover?' · '+owner(hover):'') :
-    hover?.motor ? (hover.cmd || hover.label)+' · '+elapsed((hover.end??Date.now())-hover.t) : hover ? owner(hover) : ''
+    hover?.motor ? (hover.cmd || hover.label)+' · '+elapsed((hover.end??nowAt())-hover.t) : hover ? owner(hover) : ''
 }
 screen.onpointerleave=()=>{pointer=null;updateHover()}
 screen.onpointermove=e=>{
@@ -417,16 +593,73 @@ function minimap() {
   mini.strokeRect(cam.x-w/2,cam.y-h/2,w,h)
 }
 function signal(text,kind) {
-  $('signal').textContent=text
-  $('signal').dataset.kind=kind
+  connection=[text,kind]
+  $('signal').textContent=replay?'Replay':text
+  $('signal').dataset.kind=replay?'replay':kind
 }
+const demoLog={start:Date.now(),events:[]}
+const speeds=$('timeline').querySelectorAll('button[value]')
+function speed(value) {
+  replay.speed=value
+  $('pause').disabled=!value
+  for (const button of speeds) button.setAttribute('aria-pressed',+button.value===value)
+}
+function clock() {
+  $('scrub').value=replay.time
+  $('clock').textContent=new Date(replay.time).toLocaleTimeString('en-GB')
+  $('scrub').setAttribute('aria-valuetext',$('clock').textContent)
+}
+function switchView() {
+  station=replay?.station || live
+  world=station.view(project)
+  reading=selected=null
+  lastRevision=-1
+  if (connection) signal(...connection)
+  $('timeline').hidden=!replay
+  $('rewind').setAttribute('aria-expanded',!!replay)
+  updateTitle()
+  if (replay) clock()
+}
+function goLive() {
+  for (const event of replay.queue) live.ingest({...event,r:1})
+  replay=null
+  switchView()
+}
+$('rewind').onclick=async()=>{
+  if (replay) return goLive()
+  $('rewind').disabled=true
+  try {
+    const history=params.has('demo') ? {...demoLog,events:demoLog.events.slice(),end:Date.now()} :
+      await (await fetch('/events/station/history')).json()
+    replay=new Replay(history)
+    replay.seek(replay.end) // start from what was on screen, then step back
+    $('scrub').min=history.start
+    $('scrub').max=history.end
+    $('range').textContent=elapsed(history.end-history.start)+' available'
+    speed(0)
+    switchView()
+  } catch {
+    signal('History unavailable','error')
+  } finally { $('rewind').disabled=false }
+}
+$('scrub').oninput=()=>{
+  speed(0)
+  replay.seek(+$('scrub').value)
+  switchView()
+}
+for (const button of speeds) button.onclick=()=>{
+  if (replay.time===replay.end) { replay.seek(replay.start); switchView() }
+  speed(+button.value)
+}
+$('pause').onclick=()=>speed(0)
+$('goLive').onclick=goLive
 let audio
 function wake() {
   audio ??= new AudioContext()
   audio.resume()
 }
 function chime() {
-  if (!audio || !enabled('chime')) return
+  if (replay || !audio || !enabled('chime')) return
   for (const [i,hz] of [523,784].entries()) {
     const osc=audio.createOscillator(), gain=audio.createGain(), at=audio.currentTime+i*.16
     osc.frequency.value=hz
@@ -455,17 +688,28 @@ for (const id of ['alerts','chime']) {
   }
 }
 if (enabled('chime')) for (const type of ['pointerdown','keydown']) addEventListener(type,wake,{once:true})
+function updateTitle() {
+  const count=[...world.crew.values()].filter(needsUser).length
+  const title=(replay?'Replay · ':count?'('+count+') ':'')+'The Station'
+  if (document.title!==title) document.title=title
+}
 function ingest(e) {
-  world.ingest(e)
+  if (params.has('demo')) {
+    const at=Date.now()
+    demoLog.events.push({...e,at})
+    while (demoLog.events[0].at<at-3600000 || demoLog.events.length>20000) demoLog.events.shift()
+    demoLog.start=Math.max(demoLog.start,at-3600000)
+  }
+  if (replay) { replay.queue.push(e); return }
+  station.ingest(e)
+  world=station.view(project)
   ready=true
   // Frames pause in hidden tabs. Attention signals must still update immediately.
-  const count=[...world.crew.values()].filter(needsUser).length
-  const title=(count?'('+count+') ':'')+'Vesper Station'
-  if (document.title!==title) document.title=title
+  updateTitle()
   if (!shouldAlert(e)) return
   chime()
   if (enabled('alerts') && Notification.permission==='granted') {
-    const a=world.crew.get(JSON.stringify([e.s,e.ag??null]))
+    const a=station.crew.get(JSON.stringify([e.s,e.ag??null]))
     try { new Notification(owner(a),{body:a.task,tag:a.id}) } catch {} // Some mobile browsers only support service worker notifications.
   }
 }
@@ -489,10 +733,19 @@ function frame(stamp) {
   frameId=requestAnimationFrame(frame)
   if (!active && previous!=null && stamp-previous<33.2) return
   const start=performance.now()
-  const now=Date.now(), dt=previous==null ? 0 : Math.max(0,(stamp-previous)/1000)
+  let now=Date.now(), dt=previous==null ? 0 : Math.max(0,(stamp-previous)/1000)
   previous=stamp
   if (demoNext && (demoTime+=dt)>=3.2) { demoTime%=3.2; demoNext() }
-  world.tick(dt,now)
+  if (replay) {
+    const playing=replay.speed
+    dt=replay.advance(dt*1000,now)
+    if (playing && !replay.speed) speed(0)
+    if (Math.floor(nowAt()/1000)!==lastSecond || !replay.speed && playing) clock()
+    else if (playing) $('scrub').value=replay.time
+    now=replay.time
+  }
+  station.tick(dt,now)
+  if (project!=null && (lastRevision!==station.revision || world.pulses.length)) world=station.view(project)
   const change=lastRevision!==world.revision || lastSecond!==Math.floor(now/1000)
   if (change) update(now)
   const a=world.crew.get(follow)

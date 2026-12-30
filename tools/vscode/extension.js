@@ -23,7 +23,7 @@ function activate(context, { commands, window } = require('vscode')) {
     }
   }), commands.registerCommand('codevisualizers.open', async () => {
     const picked = await window.showQuickPick(worlds.map(world => ({
-      label: world[0].toUpperCase() + world.slice(1), world
+      label: world === 'station' ? 'The Station' : world[0].toUpperCase() + world.slice(1), world
     })), { placeHolder: 'Open a visualizer' });
     if (picked) await open(4747, picked.world);
   }));

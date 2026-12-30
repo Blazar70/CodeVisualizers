@@ -49,6 +49,14 @@ test('VS Code and browser target the same five local worlds', async () => {
   }
 });
 
+test('a file opens through an encoded VS Code address', async () => {
+  const win = process.platform === 'win32', opened = [], open = url => opened.push(url);
+  await launcher.openFile(win ? 'C:\\my work\\a&b "%PATH%", #1.js'.replaceAll('"', "'") : '/my work/a&b.js', open);
+  assert.deepEqual(opened, [win ? "vscode://file/C:/my%20work/a%26b%20'%25PATH%25'%2C%20%231.js" : 'vscode://file/my%20work/a%26b.js']);
+  for (const bad of win ? ['\\\\host\\share\\a.js', 'C:\\a.js:stream', 'a.js'] : ['a.js']) await assert.rejects(launcher.openFile(bad, open));
+  assert.equal(opened.length, 1);
+});
+
 test('missing CLI, extension or URI handler warns once and opens browser', async () => {
   for (const check of [() => { throw Error('ENOENT'); }, () => false, () => true]) {
     const warnings = [], opened = [];
@@ -71,7 +79,10 @@ test('URI and palette accept only a local world, reuse a tab and fall back to Si
   extension.activate({ subscriptions: [] }, {
     window: {
       registerUriHandler(value) { handler = value; },
-      showQuickPick: items => items.find(item => item.world === 'grimm')
+      showQuickPick(items) {
+        assert.equal(items.find(item => item.world === 'station').label, 'The Station');
+        return items.find(item => item.world === 'grimm');
+      }
     },
     commands: {
       registerCommand(id, fn) { assert.equal(id, 'codevisualizers.open'); picker = fn; },
