@@ -348,6 +348,22 @@ test('a finished turn waits for the user only when its last message ends with a 
   assert.deepEqual(ends.filter(e => !e.finished).map(e => e.s).sort(), ['arabic', 'ask', 'cx-arabic', 'cx-ask']);
 });
 
+test('a chat left empty by /clear appears only after its first message', async t => {
+  const { claude, start, connect } = await fixture(t);
+  const file = path.join(claude, 'fresh.jsonl');
+  const cleared = line({ type: 'custom-title', customTitle: 'Mill' }) +
+    line({ type: 'user', message: { content: '<command-name>/clear</command-name>' } });
+  fs.writeFileSync(file, cleared);
+  fs.writeFileSync(path.join(claude, 'work.jsonl'), cleared + assistant([{ type: 'text', text: 'Done.' }]));
+  await start();
+  const { events, next } = await connect();
+  assert.deepEqual(events.filter(e => e.k === 'session').map(e => e.s), ['work']);
+  fs.appendFileSync(file, line({ type: 'user', origin: { kind: 'human' }, message: { content: 'Hello' } }));
+  let e;
+  do e = await next(); while (e.s !== 'fresh' || e.k !== 'prompt');
+  assert.equal(e.text, 'Hello');
+});
+
 test('rewind starts on connect, caps observations and expires them after an hour', async t => {
   const { root } = await fixture(t);
   t.mock.method(os, 'homedir', () => root);

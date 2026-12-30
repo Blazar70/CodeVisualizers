@@ -19,6 +19,14 @@ const mask = x => str(x)
 // A finished turn waits for the user only when its last message ends with a question.
 const asks = x => /[?\u061f][\s"'*_\x60)\]\u201d\u2019]*$/.test(str(x));
 const safe = x => envFile(str(x)) ? '[.env hidden]' : mask(x);
+// /clear starts a new chat file before anyone writes in it. That is not an agent yet.
+function justCleared(file) {
+  try {
+    if (fs.statSync(file).size > 65536) return false;
+    const text = fs.readFileSync(file, 'utf8');
+    return text.includes('<command-name>/clear</command-name>') && !/"type":"assistant"|"kind":"human"/.test(text);
+  } catch { return false; }
+}
 const within = (dir, file) => {
   const way = path.relative(dir, file);
   return !!way && way !== '..' && !way.startsWith('..' + path.sep) && !path.isAbsolute(way);
@@ -744,6 +752,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       const id = cursors.get(f.file)?.id || f.id;
       const prev = sessions.get(id);
       if (f.mtime < cutoff && !prev) continue;
+      if (!prev && f.tool === 'claude' && justCleared(f.file)) continue;
       if (active.size >= MAX && !active.has(id)) continue;
       collect(f, id, null);
       if (f.tool === 'claude') {
