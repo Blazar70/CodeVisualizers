@@ -6,7 +6,7 @@ import os from 'node:os';
 import http from 'node:http';
 import { once, EventEmitter } from 'node:events';
 import stationFeed from '../../station-feed.js';
-import { Station } from '../../public/station-state.js';
+import { Replay, Station } from '../../public/station-state.js';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -18,6 +18,19 @@ const tool = (id, name, input) => ({ type: 'tool_use', id, name, input });
 const response = (type, data) => line({ type: 'response_item', payload: { type, ...data } });
 const event = (type, data) => line({ type: 'event_msg', payload: { type, ...data } });
 const item = (type, data) => event('item_completed', { item: { type, ...data } });
+
+function localFeed(t) {
+  let poll;
+  t.mock.method(globalThis,'setInterval',(fn,ms)=>{ if (ms===400) poll=fn; });
+  const feed = stationFeed({clip:x=>x, jobsDone:()=>[], usdOf:(_,u)=>u.output_tokens,
+    describe:(name,input)=>({cat:name==='Bash'?'shell':'edit',file:input.file_path && path.basename(input.file_path)}),
+    rel:(file,cwd)=>path.relative(cwd,file)});
+  const events = [];
+  const res = Object.assign(new EventEmitter(),{write(data){ events.push(JSON.parse(data.slice(6))); },writeHead(){}});
+  t.after(()=>res.emit('close'));
+  feed.connect({},res);
+  return {feed,poll,events};
+}
 
 async function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'station-test-'));
@@ -322,11 +335,86 @@ test('rewind starts on connect, caps observations and expires them after an hour
   assert.equal(feed.history().start,now);
   for (let i=0;i<=20000;i++) { now++; feed.ask('one','step '+i); }
   const {start,events} = feed.history();
-  assert.equal(events.length,20000);
+  assert.equal(events.length,20002);
   assert.equal(start,10000002);
-  assert.equal(events[0].text,'step 1');
+  assert.deepEqual(events.slice(0,3).map(e=>[e.k,e.text,e.at]),[
+    ['limits',undefined,start],['ask','step 0',start],['ask','step 1',start]
+  ]);
   now+=3600001;
-  assert.deepEqual(feed.history(),{start:now-3600000,end:now,events:[]});
+  const expired = feed.history();
+  assert.equal(expired.start,now-3600000);
+  assert.deepEqual(expired.events.map(e=>[e.k,e.text,e.at,e.r]),[
+    ['limits',undefined,expired.start,1],['ask','step 20000',expired.start,1]
+  ]);
+});
+
+test('rewind folds session state and only operations open at the boundary', async t => {
+  const { root, claude, codex } = await fixture(t);
+  t.mock.method(os,'homedir',()=>root);
+  let now = Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const { feed, poll } = localFeed(t);
+  const main = path.join(claude,'one.jsonl'), other = path.join(claude,'gone.jsonl');
+  const job = path.join(codex,'running.jsonl');
+  const call = id => tool(id,'Bash',{command:'node worker.js'});
+  const usage = (id,output_tokens) => assistant([], {id,usage:{output_tokens,input_tokens:63000}});
+  const result = (tool_use_id,content) => line({type:'user',message:{content:[{type:'tool_result',tool_use_id,content}]}});
+  const shell = id => response('function_call',{name:'exec_command',call_id:id,arguments:'{"cmd":"node worker.js"}'});
+  const complete = id => response('function_call_output',{call_id:id});
+  fs.writeFileSync(main,usage('first',7)+assistant([call('bg'),call('done')])+result('bg','Command running in background with ID: worker')+result('done','OK')+
+    line({type:'assistant',isSidechain:true,agentId:'helper',message:{content:[call('side')]}}));
+  fs.writeFileSync(other,assistant([]));
+  fs.writeFileSync(job,shell('running')+shell('closed')+complete('closed'));
+  poll();
+  now+=1000;
+  fs.appendFileSync(main,usage('second',11));
+  fs.utimesSync(other,new Date(0),new Date(0));
+  poll();
+  feed.ask('one','Review?');
+  feed.limits({five:{used:40}});
+  now+=3599500;
+  fs.appendFileSync(main,usage('third',5));
+  fs.appendFileSync(job,complete('running'));
+  poll();
+  now+=1000;
+  const history = feed.history();
+  const boundary = history.events.filter(e=>e.at===history.start);
+  assert.ok(boundary.every(e=>e.r===1));
+  assert.deepEqual(boundary.filter(e=>['tool','bg','agent'].includes(e.k)).map(e=>e.id ?? e.ag).sort(),['helper','running','side','worker']);
+  assert.ok(!history.events.some(e=>e.s==='gone'));
+  const replay = new Replay(history);
+  const session = replay.station.sessions.get('one');
+  assert.equal(session.project,'mill');
+  assert.equal(session.out,18);
+  assert.equal(session.usd,18);
+  assert.equal(session.context.used,63000);
+  assert.equal(replay.station.limits.get('claude').five.used,40);
+  assert.equal(replay.station.activity().task,'Needs you · Review?');
+  assert.ok(replay.station.crew.has(JSON.stringify(['one','helper'])));
+  assert.equal(replay.station.processes.size,3);
+  replay.seek(history.end);
+  assert.equal(replay.station.sessions.get('one').out,23);
+  assert.equal(replay.station.processes.size,2);
+});
+
+test('project ids group the same cwd across tools and distinguish matching folder names', async t => {
+  async function read() {
+    const { claude, codex, start, connect } = await fixture(t);
+    fs.writeFileSync(path.join(claude,'one.jsonl'),line({type:'assistant',cwd:'/client-a/app'}));
+    for (const [id,cwd] of [['two','/client-b/app'],['three','/client-a/app']]) {
+      fs.writeFileSync(path.join(codex,id+'.jsonl'),line({type:'session_meta',payload:{id,cwd}}));
+    }
+    await start();
+    const {events} = await connect();
+    assert.doesNotMatch(JSON.stringify(events),/client-[ab]/);
+    const sessions = Object.fromEntries(events.filter(e=>e.k==='session').map(e=>[e.s,e]));
+    assert.deepEqual(Object.values(sessions).map(e=>e.project),['app','app','app']);
+    assert.match(sessions.one.projectId,/^[a-f0-9]{64}$/);
+    assert.equal(sessions.one.projectId,sessions.three.projectId);
+    assert.notEqual(sessions.one.projectId,sessions.two.projectId);
+    return sessions.one.projectId;
+  }
+  assert.notEqual(await read(),await read());
 });
 
 test('opaque file identities agree across tools, differ by worktree and change each run', async t => {
@@ -386,6 +474,36 @@ test('only files edited inside a followed project open, by opaque id and from th
   assert.ok(!fs.existsSync(path.join(root, 'opened')));
   assert.equal(await post(edit.ok.fileId), 200);
   assert.equal(fs.readFileSync(path.join(root, 'opened'), 'utf8').trim(), fs.realpathSync.native(names.ok));
+});
+
+test('a shared file stays openable until its last editing session leaves', async t => {
+  const {root,claude} = await fixture(t);
+  t.mock.method(os,'homedir',()=>root);
+  const {feed,poll,events} = localFeed(t);
+  const file = path.join(root,'shared.js');
+  fs.writeFileSync(file,'x');
+  const write = id => {
+    const transcript = path.join(claude,id+'.jsonl');
+    fs.writeFileSync(transcript,line({type:'assistant',cwd:root,message:{content:[
+      tool(id,'Edit',{file_path:file,new_string:'x'})
+    ],stop_reason:'end_turn'}}));
+    poll();
+    return transcript;
+  };
+  const first = write('first'), second = write('second');
+  const edits = events.filter(e=>e.k==='code');
+  assert.deepEqual(edits.map(e=>e.s),['first','second']);
+  const fileId = edits[0].fileId;
+  assert.equal(edits[1].fileId,fileId);
+  const expired = new Date(0);
+  fs.utimesSync(second,expired,expired);
+  poll();
+  assert.equal(events.at(-1).k,'gone');
+  assert.equal(events.at(-1).s,'second');
+  assert.equal(feed.file(fileId),fs.realpathSync.native(file));
+  fs.utimesSync(first,expired,expired);
+  poll();
+  assert.equal(feed.file(fileId),undefined);
 });
 
 test('both formats, live completions, masking, hook and local routes', async t => {

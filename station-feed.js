@@ -159,7 +159,7 @@ function commandsOf(name, args, input) {
 module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) {
   const salt = randomBytes(32);
   const sessions = new Map(), cursors = new Map(), clients = new Set(), limits = new Map();
-  const files = new Map(); // opaque id -> the edited file. Paths stay in this process.
+  const files = new Map(); // opaque id -> followed editors and their paths. Stays in this process.
   const claudeRoot = path.join(os.homedir(), '.claude', 'projects');
   const codexRoot = path.join(os.homedir(), '.codex', 'sessions');
   const short = (x, n = 120) => clip(safe(x), n);
@@ -167,11 +167,50 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
   // Index by observation time. Transcript timestamps can predate the first viewer.
   let started;
   const rewind = [];
+  const base = new Map(), baseLimits = new Map(), baseOpen = new Map();
+  function forget(id, ag) {
+    for (const [key, e] of baseOpen) {
+      if (e.s === id && (ag == null || e.ag === ag && e.k !== 'bg')) baseOpen.delete(key);
+    }
+  }
+  function fold(e) {
+    const { k, s, ag, id } = e;
+    if (k === 'limits') { baseLimits.set(e.who, e); return; }
+    if (k === 'gone') { base.delete(s); forget(s); return; }
+    if (!base.has(s)) {
+      if (k !== 'session' && k !== 'ask') return;
+      // shortcut: keep the newest untracked requests if they outnumber sessions.
+      // Track a separate request queue if the hook starts reporting many unknown chats.
+      if (base.size >= 2 * MAX) {
+        const oldest = [...base].find(([, state]) => !state.session)?.[0] ?? base.keys().next().value;
+        base.delete(oldest);
+        forget(oldest);
+      }
+      base.set(s, {});
+    }
+    const state = base.get(s);
+    if (k === 'usage') state.usage = { ...e, out: (state.usage?.out || 0) + e.out };
+    if (k === 'session' || k === 'cost' || k === 'context') state[k] = e;
+    if (ag == null) {
+      if (k === 'end' || k === 'ask') state.attention = e;
+      if (['prompt', 'think', 'tool'].includes(k) || k === 'say' && state.attention?.k === 'end') delete state.attention;
+    }
+    if (k === 'agentdone') { forget(s, ag); return; }
+    const kind = k === 'result' ? 'tool' : k === 'bgdone' ? 'bg' : k;
+    if (kind !== 'tool' && kind !== 'bg' && kind !== 'agent') return;
+    const key = JSON.stringify([s, kind, kind === 'bg' ? null : ag ?? null, id]);
+    baseOpen.delete(key);
+    if (k !== kind) return;
+    baseOpen.set(key, e);
+    // shortcut: cap pinned starts at the reconnect history limit. Raise the cap
+    // if more concurrent operations are expected.
+    if (baseOpen.size > HISTORY) baseOpen.delete(baseOpen.keys().next().value);
+  }
   function trim(now) {
     let drop = Math.max(0, rewind.length - 20000);
     if (drop) started = rewind[drop].at;
     while (rewind[drop]?.at < now - 3600000) drop++;
-    if (drop) rewind.splice(0, drop);
+    if (drop) for (const e of rewind.splice(0, drop)) fold(e);
   }
 
   function publish(e) {
@@ -328,9 +367,15 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       return e;
     };
     function info(cwd, title, model) {
-      if (str(cwd)) s.cwd = cwd;
       const prev = s.info;
-      const next = { project: mask(project(s.cwd)), title: short(title, 140) || prev.title, model: short(model, 80) || prev.model };
+      let projectId = prev.projectId;
+      if (str(cwd) && s.cwd !== cwd) {
+        s.cwd = cwd;
+        const normalized = path.normalize(cwd).replace(/[\\/]+$/, '');
+        const key = path === path.win32 ? normalized.toLowerCase() : normalized;
+        projectId = createHmac('sha256', salt).update('project\0').update(key).digest('hex');
+      }
+      const next = { project: mask(project(s.cwd)), projectId, title: short(title, 140) || prev.title, model: short(model, 80) || prev.model };
       if (Object.keys(next).some(k => next[k] !== prev[k])) s.info = send('session', { tool: prev.tool, partial: prev.partial, ...next });
     }
     function agent(id, label, model) {
@@ -391,8 +436,10 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
         // Never network shares: even looking one up contacts the other computer.
         if (path.isAbsolute(cwd) && !/^[\\/]{2}/.test(absolute) && within(cwd, absolute)) {
           open = true;
+          const owners = files.get(fileId) || new Map();
+          owners.set(s, { file: absolute, cwd });
           files.delete(fileId);
-          files.set(fileId, { file: absolute, cwd, s: s.id });
+          files.set(fileId, owners);
           if (files.size > 2000) files.delete(files.keys().next().value);
         }
       }
@@ -639,6 +686,10 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     for (const [id, s] of sessions) {
       if (active.has(id) && (s.mtime >= cutoff || s.tools.size || s.jobs.size || s.agents.size)) continue;
       sessions.delete(id);
+      for (const [fileId, owners] of files) {
+        owners.delete(s);
+        if (!owners.size) files.delete(fileId);
+      }
       for (const [file, cursor] of cursors) if (cursor.id === id) cursors.delete(file);
       history = history.filter(e => e.s !== id);
       publish({ k: 'gone', s: id, t: Date.now() });
@@ -648,17 +699,23 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
   return {
     // Resolve links at the moment of opening: a file may have been replaced since the edit.
     file(id) {
-      const known = files.get(str(id));
-      if (!known || !sessions.has(known.s)) return;
-      try {
-        const file = fs.realpathSync.native(known.file);
-        if (within(fs.realpathSync.native(known.cwd), file) && !envFile(file) && fs.statSync(file).isFile()) return file;
-      } catch {}
+      for (const [s, known] of files.get(str(id)) || []) {
+        if (sessions.get(s.id) !== s) continue;
+        try {
+          const file = fs.realpathSync.native(known.file);
+          if (within(fs.realpathSync.native(known.cwd), file) && !envFile(file) && fs.statSync(file).isFile()) return file;
+        } catch {}
+      }
     },
     history() {
       const end = Date.now();
       trim(end);
-      return { start: Math.max(started ?? end, end - 3600000), end, events: rewind.slice() };
+      const start = Math.max(started ?? end, end - 3600000);
+      const states = [...base.values()];
+      const pinned = [...baseLimits.values(), ...states.flatMap(s => [s.session, s.usage, s.cost, s.context]),
+        ...baseOpen.values(), ...states.map(s => s.attention)];
+      const events = pinned.filter(Boolean).map(e => ({ ...e, at: start, r: 1 }));
+      return { start, end, events: events.concat(rewind) };
     },
     connect(req, res) {
       if (!timer) {

@@ -13,6 +13,7 @@ const recent = 15*60_000
 const clashWindow = 10*60_000
 const byTime = (a,b)=>a.edit.t-b.edit.t || a.order-b.order
 export const name = a => a.label || (a.ag==null ? (a.session.tool==='codex'?'Codex':'Claude') : a.ag)
+export const projectKey = s => s.projectId ?? s.project
 export const needsUser = a => a.ask || (a.waiting && !a.finished)
 export const shouldAlert = e => !e.r && (e.k==='ask' || (e.k==='end' && !e.finished))
 const failed = status => /error|fail|cancel|abort|kill|reject|timeout/i.test(status)
@@ -59,7 +60,6 @@ export const elapsed = ms => {
 }
 
 export class Replay {
-  queue = []
   lastLaunch = -Infinity
   speed = 0
   constructor({start,end,events}) {
@@ -67,9 +67,12 @@ export class Replay {
     this.seek(start)
   }
   seek(time) {
+    // Forward continues from here. Only going back replays from the start.
+    if (!(time>=this.time)) {
+      this.station=new Station()
+      this.index=0
+    }
     this.time=time
-    this.station=new Station()
-    this.index=0
     while (this.events[this.index]?.at<=time) {
       this.station.ingest({...this.events[this.index++],r:1},time)
     }
@@ -94,6 +97,14 @@ export class Station {
   writers = new Map()
   get clashUntil() {
     return Math.max(-Infinity,...[...this.sessions.values()].map(s=>s.clashUntil ?? -Infinity))
+  }
+  // An edit counts for the same-file warning once its tool call has succeeded.
+  // The result can arrive before or after the edit itself.
+  settleEdit(session,id,ok,now) {
+    for (const entry of session.unsettled.get(id) || []) if (ok) this.noteEdit(entry,now)
+    session.unsettled.delete(id)
+    session.settled.set(id,ok)
+    if (session.settled.size>50) session.settled.delete(session.settled.keys().next().value)
   }
   noteEdit(entry,now) {
     const {edit:{fileId,t},agent}=entry
@@ -158,12 +169,23 @@ export class Station {
   get failedOwners() {
     return new Set(this.failures.map(p=>this.crew.has(p.agent.id) ? p.agent.id : key(p.s,null)))
   }
+  projects() {
+    const labels=new Map(), counts=new Map()
+    for (const s of this.sessions.values()) {
+      const id=projectKey(s), label=s.project || 'Untitled'
+      if (labels.has(id)) continue
+      const count=(counts.get(label) || 0)+1
+      counts.set(label,count)
+      labels.set(id,count===1 ? label : label+' '+count)
+    }
+    return labels
+  }
   orderedCrew(owners=this.failedOwners) {
     const rank = a => a.ask ? 0 : owners.has(a.id) ? 1 : a.finished ? 4 : a.waiting ? 2 : 3
     // Visit urgent crews first. Map insertion order then ranks whole projects and sessions.
     const projects=new Map()
     for (const a of [...this.crew.values()].sort((a,b)=>rank(a)-rank(b))) {
-      const {project}=a.session
+      const project=projectKey(a.session)
       if (!projects.has(project)) projects.set(project,new Map())
       const group=projects.get(project)
       if (!group.has(a.session)) group.set(a.session,[])
@@ -175,17 +197,17 @@ export class Station {
   }
   view(project) {
     if (project==null) return this
-    const matches=a=>a.session.project===project
+    const matches=a=>projectKey(a.session)===project
     const job=p=>matches(p.agent)
     const subset=(map,test)=>new Map([...map].filter(([,v])=>test(v)))
     return Object.assign(Object.create(this),{
-      sessions:subset(this.sessions,s=>s.project===project),crew:subset(this.crew,matches),
+      sessions:subset(this.sessions,s=>projectKey(s)===project),crew:subset(this.crew,matches),
       processes:subset(this.processes,job),finished:this.finished.filter(job),
       pulses:this.pulses.filter(p=>matches(p.agent))
     })
   }
   activity(exclude) {
-    const eligible=a=>exclude==null || a.session.project!==exclude
+    const eligible=a=>exclude==null || projectKey(a.session)!==exclude
     const agents = [...this.crew.values()].filter(eligible).sort((a,b)=>(b.action?.t ?? 0)-(a.action?.t ?? 0) || (b.action?.order || 0)-(a.action?.order || 0))
     const ask = agents.find(a=>a.ask)
     if (ask) return ask
@@ -293,7 +315,7 @@ export class Station {
     if (!this.sessions.has(s)) {
       const taken = [...this.sessions.values()].map(v => v.pad)
       const pad = vacancy(rooms.core, taken.concat([...this.crew.values()].map(a=>a.target)))
-      this.sessions.set(s,{ s, pad, project: s, tool: 'claude', edits:new Map(), successes: new Map(), activity:new ChatActivity() })
+      this.sessions.set(s,{ s, pad, project: s, tool: 'claude', edits:new Map(), unsettled:new Map(), settled:new Map(), successes: new Map(), activity:new ChatActivity() })
       this.member(s,null,e)
     }
     const session = this.sessions.get(s)
@@ -331,6 +353,7 @@ export class Station {
         }
         this.assignMachines()
       }
+      if (e.k==='result' && !e.pending) this.settleEdit(session,key(ag??null,e.id),!error,now)
       const a=this.crew.get(key(s,ag??null))
       const step=(p?.agent || a)?.steps.find(x=>x.id===e.id && x.bg===(e.k==='bgdone'))
       if (step) step.result=error?'Failed':e.pending?'Background':'OK'
@@ -385,7 +408,9 @@ export class Station {
       case 'code': {
         const edits=session.edits.get(a.id) || []
         const entry={agent:a,edit:e,order:this.revision}
-        this.noteEdit(entry,now)
+        const call=key(ag??null,e.id)
+        if (e.id==null || session.settled.get(call)) this.noteEdit(entry,now)
+        else if (!session.settled.has(call)) session.unsettled.set(call,[...session.unsettled.get(call) || [],entry])
         edits.push(entry)
         edits.sort(byTime)
         if (edits.length>20) edits.shift()

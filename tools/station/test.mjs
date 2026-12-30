@@ -92,6 +92,47 @@ let samples=0
   assert.equal(w.activity('A').ag,'help')
 }
 {
+  // Only edits that went through can clash, whichever order code and result arrive in.
+  const code=(s,id)=>({k:'code',s,id,fileId:'f',file:'f.js',added:1,removed:0,lines:[],t:1})
+  const result=(s,id,err)=>({k:'result',s,id,err,t:1})
+  for (const [events,clashes] of [
+    [[code('a',1),result('a',1),code('b',1),result('b',1)],true],
+    [[result('a',1),code('a',1),result('b',1),code('b',1)],true],
+    [[code('a',1),result('a',1),code('b',1)],false],
+    [[code('a',1),result('a',1),code('b',1),result('b',1,true)],false],
+    [[code('a',1),result('a',1),result('b',1,true),code('b',1)],false]
+  ]) {
+    const w=new Station()
+    for (const e of events) w.ingest(e,2)
+    assert.equal(w.clashUntil>2,clashes)
+  }
+}
+{
+  // Seeking forward continues; going back rebuilds. Both match a fresh replay.
+  const events=Array.from({length:40},(_,i)=>({k:'tool',s:'s'+i%3,cat:'read',id:i,file:i+'.js',at:i,t:i}))
+  const history={start:0,end:39,events}, moved=new Replay(history)
+  const tasks=r=>[...r.station.crew.values()].map(a=>a.task)
+  for (const time of [10,30,30,5,39]) {
+    const before=moved.station, back=time<moved.time
+    moved.seek(time)
+    assert.equal(moved.station!==before,back)
+    const fresh=new Replay(history)
+    fresh.seek(time)
+    assert.deepEqual(tasks(moved),tasks(fresh))
+  }
+}
+{
+  const w=new Station()
+  for (const [s,projectId] of [['a','one'],['b','two'],['c','one'],['d','three']]) {
+    w.ingest({k:'session',s,projectId,project:'app',t:0})
+  }
+  assert.deepEqual([...w.projects()],[['one','app'],['two','app 2'],['three','app 3']])
+  assert.deepEqual(w.orderedCrew().map(a=>a.session.s),['a','c','b','d'])
+  assert.deepEqual([...w.view('two').sessions.keys()],['b'])
+  w.ingest({k:'ask',s:'b',t:1})
+  assert.equal(w.activity('one').session.s,'b')
+}
+{
   const w=new Station()
   for (let i=0;i<10;i++) w.ingest({k:'tool',s:'s',cat:'read',id:i,t:i})
   w.ingest({k:'result',s:'s',id:8,t:11,err:true})

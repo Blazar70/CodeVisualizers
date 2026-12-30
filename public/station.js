@@ -1,5 +1,5 @@
 import { W, H, rooms, links } from './station-map.js'
-import { Station, Replay, elapsed, name, needsUser, shouldAlert } from './station-state.js'
+import { Station, Replay, elapsed, name, needsUser, projectKey, shouldAlert } from './station-state.js'
 import { renderer, paint } from './station-art.js'
 import { frameMeter, fuel } from './station-light.js'
 import { demo } from './station-demo.js'
@@ -135,12 +135,18 @@ compact.onchange=()=>Object.values(panels).forEach(p=>openPanel(p,!compact.match
 const monitor=new ResizeObserver(dividers)
 for (const p of Object.values(panels)) monitor.observe(p.section)
 
-const owner = a => name(a)+' · '+a.session.project
+let projectNames=new Map()
+const projectName = s => projectNames.get(projectKey(s)) ?? (s.project || 'Untitled')
+const owner = a => name(a)+' · '+projectName(a.session)
+function filterCaption() {
+  $('filter').textContent=project==null?'All projects ▾':'Only '+(projectNames.get(project) || 'Untitled')+' ▾'
+}
 function filter(value) {
   reading=null
   project=value
   world=station.view(project)
-  $('filter').textContent=project==null?'All projects ▾':'Only '+(project || 'Untitled')+' ▾'
+  projectNames=station.projects()
+  filterCaption()
   $('filter').classList.toggle('filtered',project!=null)
   $('projects').hidePopover()
   lastRevision=-1
@@ -150,8 +156,8 @@ function filter(value) {
 $('projects').onbeforetoggle=e=>{
   if (e.newState!=='open') return
   $('projects').replaceChildren()
-  for (const value of new Set([undefined,...[...station.sessions.values()].map(s=>s.project)])) {
-    const button=node('button',$('projects'),null,value==null?'All projects':value || 'Untitled')
+  for (const [value,label] of [[undefined,'All projects'],...station.projects()]) {
+    const button=node('button',$('projects'),null,label)
     button.setAttribute('aria-pressed',value===project)
     button.onclick=()=>filter(value)
   }
@@ -201,7 +207,7 @@ function agents(now) {
     }
     meta.hidden=a.ag!=null
     row.classList.toggle('nested',a.ag!=null)
-    ident.textContent=a.ag==null ? (s.project || 'Untitled')+' · '+name(a) : '↳ '+name(a)
+    ident.textContent=a.ag==null ? projectName(s)+' · '+name(a) : '↳ '+name(a)
     title.textContent=a.ag==null ? s.title || '' : ''
     task.textContent=(failed.has(a.id) && !a.ask?'Failed · ':'')+a.task
     task.classList.toggle('hot',a.ask || failed.has(a.id))
@@ -213,7 +219,7 @@ function agents(now) {
   for (const el of old.values()) el.remove()
   let previous
   for (const row of body.children) {
-    const current=world.crew.get(row.dataset.id).session.project
+    const current=projectKey(world.crew.get(row.dataset.id).session)
     row.classList.toggle('groupStart',current!==previous)
     previous=current
   }
@@ -229,7 +235,7 @@ function agentCard(a) {
   node('div',body,'model',a.model || (a.ag!=null && s.model?'Session · ':'')+(s.model || 'Model unknown'))
   node('div',body,null,s.title || 'Untitled session')
   node('div',body,'sub','Session · '+tokens(s.out)+' · '+cost(s.usd)+(s.partial?' since opened':''))
-  if (s.advice) chatBlock(node('div',body,'chatBlock'),s.project,s.advice)
+  if (s.advice) chatBlock(node('div',body,'chatBlock'),projectName(s),s.advice)
   else node('div',body,'sub','Chat size unknown')
   node('h3',body,null,'Recent steps')
   if (!a.steps.length) node('div',body,'sub','No steps yet')
@@ -297,7 +303,7 @@ function processes(now) {
 function activity() {
   const urgent=project!=null && station.activity(project), strip=$('activity')
   const item=urgent && (urgent.unseen || needsUser(urgent) || urgent.session.advice?.level===2) ? urgent : world.activity()
-  strip.classList.toggle('outside',!!item && project!=null && (item.agent || item).session.project!==project)
+  strip.classList.toggle('outside',!!item && project!=null && projectKey((item.agent || item).session)!==project)
   strip.disabled=!item
   strip.classList.toggle('bad',!!item && (item.unseen || needsUser(item)))
   if (!item) strip.textContent='No activity'
@@ -310,7 +316,7 @@ function activity() {
     else track(item.id)
   }
 }
-let reading
+let reading, shownFor
 function showEdit() {
   const {body}=panels.code
   const edits=world.edits(follow), current=reading || edits.at(-1)
@@ -328,9 +334,10 @@ function showEdit() {
     $('forward').onclick=()=>{reading=edits[index+1];showEdit()}
     $('newest').onclick=()=>{reading=null;showEdit()}
   }
-  if (lastEdit===edit && edit) return navigate()
+  if (lastEdit===edit && shownFor===follow && edit) return navigate()
   const focused=body.contains(document.activeElement) ? document.activeElement.id : ''
   lastEdit=edit
+  shownFor=follow
   body.replaceChildren()
   if (!edit) return node('p',body,'muted',a?'No edits yet from '+name(a):'Waiting for an edit')
   const nav=node('div',body,'history')
@@ -368,7 +375,7 @@ function limits() {
   screen.setAttribute('aria-description','Reactor · '+fuel(world.limits).title)
   body.replaceChildren()
   const s=world.chatSession(follow)
-  if (s) chatBlock(node('div',body,'chatBlock'),s.project || s.s,s.advice)
+  if (s) chatBlock(node('div',body,'chatBlock'),projectName(s),s.advice)
   for (const who of ['claude','codex']) {
     const limit=world.limits.get(who)
     const head=node('div',body,'foot',who==='claude'?'Claude':'Codex')
@@ -389,6 +396,10 @@ function limits() {
   }
 }
 function update(now) {
+  if (lastRevision!==world.revision) {
+    projectNames=station.projects()
+    filterCaption()
+  }
   if (follow && !world.crew.has(follow)) track()
   $('quiet').hidden=world.crew.size>0 || !ready
   $('crewCount').textContent=panels.agents.count.textContent=world.crew.size
@@ -621,7 +632,6 @@ function switchView() {
   if (replay) clock()
 }
 function goLive() {
-  for (const event of replay.queue) live.ingest({...event,r:1})
   replay=null
   switchView()
 }
@@ -642,10 +652,16 @@ $('rewind').onclick=async()=>{
     signal('History unavailable','error')
   } finally { $('rewind').disabled=false }
 }
+let seekTo, seekFrame
 $('scrub').oninput=()=>{
   speed(0)
-  replay.seek(+$('scrub').value)
-  switchView()
+  seekTo=+$('scrub').value
+  seekFrame ??= requestAnimationFrame(()=>{
+    seekFrame=null
+    if (!replay) return
+    replay.seek(seekTo)
+    switchView()
+  })
 }
 for (const button of speeds) button.onclick=()=>{
   if (replay.time===replay.end) { replay.seek(replay.start); switchView() }
@@ -700,7 +716,7 @@ function ingest(e) {
     while (demoLog.events[0].at<at-3600000 || demoLog.events.length>20000) demoLog.events.shift()
     demoLog.start=Math.max(demoLog.start,at-3600000)
   }
-  if (replay) { replay.queue.push(e); return }
+  if (replay) { live.ingest(e); return } // keeps up quietly behind the replay
   station.ingest(e)
   world=station.view(project)
   ready=true
@@ -737,6 +753,7 @@ function frame(stamp) {
   previous=stamp
   if (demoNext && (demoTime+=dt)>=3.2) { demoTime%=3.2; demoNext() }
   if (replay) {
+    live.tick(dt,now)
     const playing=replay.speed
     dt=replay.advance(dt*1000,now)
     if (playing && !replay.speed) speed(0)
