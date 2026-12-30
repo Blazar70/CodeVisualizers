@@ -3,11 +3,15 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
 const run = require('node:util').promisify(execFile);
 const { localUrl } = require('./tools/vscode');
 const manifest = require('./tools/vscode/package.json');
 const extension = manifest.publisher + '.' + manifest.name;
 const windows = process.platform === 'win32';
+const uuid = id => typeof id === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id);
+const localPath = file => typeof file === 'string' && !file.includes('\0') &&
+  (windows ? /^[a-z]:[\\/][^:]*$/i.test(file) : file.startsWith('/') && !/^[\\/]{2}/.test(file));
 const config = path.join(os.homedir(), '.claude-orbit.json');
 const valid = value => value === 'vscode' || value === 'browser';
 
@@ -65,14 +69,23 @@ function launch(url) {
 }
 // Every separator and special character is encoded, and no shell sees the result.
 function fileUrl(file) {
+  if (!localPath(file)) return;
   const parts = (windows ? file.replace(/\\/g, '/') : file.slice(1)).split('/');
-  if (windows ? !/^[a-z]:$/i.test(parts[0]) || parts.slice(1).some(p => p.includes(':')) : file[0] !== '/') return;
   return 'vscode://file/' + parts.map((p, i) => windows && !i ? p : encodeURIComponent(p)).join('/');
 }
 async function openFile(file, open = launch) {
   const url = fileUrl(file);
   if (!url) throw Error('Unsupported path');
   await open(url);
+}
+async function openChat({ tool, id, cwd, chat }, open = launch, wait = delay) {
+  const folder = fileUrl(cwd);
+  if (!folder || !['claude', 'codex'].includes(tool) || !['chat', 'project'].includes(chat) ||
+      (chat === 'chat' && !uuid(id))) throw Error('Unsupported chat');
+  await open(folder.endsWith('/') ? folder : folder + '/');
+  if (chat === 'project') return;
+  await wait(2000);
+  await open(tool === 'claude' ? 'vscode://anthropic.claude-code/open?session=' + id : 'vscode://openai.chatgpt/local/' + id);
 }
 async function openPage(args, port, { check = installed, open = launch, warn = console.warn } = {}) {
   const mode = await choose(args).catch(() => 'browser');
@@ -123,4 +136,4 @@ async function install(cli = code) {
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 }
 
-module.exports = { choose, openPage, openFile, saved, save, valid, install };
+module.exports = { choose, openPage, openFile, openChat, localPath, uuid, saved, save, valid, install };

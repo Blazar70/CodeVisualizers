@@ -379,14 +379,24 @@ function api(req, res) {
     try { return sendJson(res, { open: launcher.saved() }); }
     catch { return sendJson(res, { error: 'could not read preference' }, 500); }
   }
-  if (u.pathname === '/api/station/open' && req.method === 'POST') { // starts a program, so only a page served by this server may ask
-    if (!LOCAL_HOST.test((req.headers.origin || '').replace(/^http:\/\//, ''))) { res.writeHead(403); return res.end(); }
-    let body = ''; req.on('data', d => { body += d; if (body.length > 2000) req.destroy(); });
+  const chat = u.pathname === '/api/station/chat';
+  if ((chat || u.pathname === '/api/station/open') && req.method === 'POST') { // starts a program, so only a page served by this server may ask
+    const origin = req.headers.origin || '';
+    if (!origin.startsWith('http://') || !LOCAL_HOST.test(origin.slice(7))) { res.writeHead(403); return res.end(); }
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', d => {
+      if (res.writableEnded) return;
+      body += d;
+      if (Buffer.byteLength(body) > 2000) sendJson(res, { error: 'bad body' }, 413);
+    });
     return req.on('end', async () => {
-      let id; try { id = JSON.parse(body)?.id; } catch { return sendJson(res, { error: 'bad body' }, 400); }
-      const file = station.file(id);
-      if (!file) return sendJson(res, { error: 'not available' }, 404);
-      try { await launcher.openFile(file); } catch { return sendJson(res, { error: 'could not open VS Code' }, 500); }
+      if (res.writableEnded) return;
+      let data; try { data = JSON.parse(body); } catch { return sendJson(res, { error: 'bad body' }, 400); }
+      const target = chat ? station.chat(data?.s) : station.file(data?.id);
+      if (!target) return sendJson(res, { error: 'not available' }, 404);
+      try { await (chat ? launcher.openChat(target) : launcher.openFile(target)); }
+      catch { return sendJson(res, { error: 'could not open VS Code' }, 500); }
       sendJson(res, { ok: true });
     });
   }

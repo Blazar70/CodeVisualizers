@@ -7,7 +7,7 @@ import http from 'node:http';
 import { once, EventEmitter } from 'node:events';
 import stationFeed from '../../station-feed.js';
 import { Replay, Station } from '../../public/station-state.js';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const line = o => JSON.stringify({ timestamp: new Date().toISOString(), ...o }) + '\n';
@@ -89,7 +89,7 @@ async function fixture(t) {
     }
     const first = await next();
     assert.equal(first.k, 'batch');
-    assert.ok(first.events.every(e => Number.isFinite(e.t)));
+    assert.ok(first.events.every(e => Number.isFinite(e.t) || e.k === 'git' && e.branch === null));
     return { events: first.events, next };
   }
   return { root, claude, codex, base, start, connect };
@@ -438,6 +438,148 @@ test('opaque file identities agree across tools, differ by worktree and change e
     return ids.one;
   }
   assert.notEqual(await read(),await read());
+});
+
+test('Git reports changes once per project, pins only the latest status and runs no configured helpers', async t => {
+  const { root, claude } = await fixture(t);
+  const cwd = path.join(root, 'project'), upstream = path.join(root, 'upstream.git');
+  fs.mkdirSync(cwd);
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], {
+    cwd, windowsHide: true, stdio: 'ignore', env: { ...process.env, GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0' }
+  });
+  git('init', '-b', 'main');
+  const tracked = path.join(cwd, 'private.txt');
+  fs.writeFileSync(tracked, 'before\n');
+  fs.writeFileSync(path.join(cwd, '.gitattributes'), '*.txt filter=custom\n');
+  git('add', '.');
+  git('commit', '-m', 'initial');
+  t.mock.method(os, 'homedir', () => root);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { feed, poll, events } = localFeed(t);
+  const transcripts = ['first', 'second'].map(id => path.join(claude, id + '.jsonl'));
+  for (const file of transcripts) fs.writeFileSync(file, line({ type: 'assistant', cwd }));
+  const statuses = list => list.filter(e => e.k === 'git');
+  async function check(branch, files, ahead) {
+    const before = statuses(events).length;
+    now += 15000;
+    await Promise.all([poll(), poll()]);
+    const updates = statuses(events);
+    assert.equal(updates.length, before + 1);
+    const project = events.find(e => e.k === 'session' && e.projectId).projectId;
+    const expected = { k: 'git', project, branch };
+    if (branch !== null) Object.assign(expected, { files, ahead, t: now });
+    assert.deepEqual(updates.at(-1), expected);
+    const history = feed.history();
+    assert.deepEqual(statuses(history.events), [{ ...expected, r: 1, at: history.start }]);
+    return expected;
+  }
+  await check('main', 0, null);
+  now += 15000;
+  await poll();
+  assert.equal(statuses(events).length, 1);
+  git('init', '--bare', '-b', 'main', upstream);
+  for (const dir of ['objects', 'refs']) fs.cpSync(path.join(cwd, '.git', dir), path.join(upstream, dir), { recursive: true });
+  git('remote', 'add', 'origin', upstream);
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('branch', '--set-upstream-to=origin/main');
+  await check('main', 0, 0);
+  git('commit', '--allow-empty', '-m', 'local');
+  await check('main', 0, 1);
+  for (const key of ['core.fsmonitor', 'filter.custom.clean', 'filter.custom.process', 'diff.external']) {
+    git('config', key, 'echo called > helper-ran');
+  }
+  git('config', 'filter.custom.required', 'true');
+  fs.writeFileSync(tracked, 'edited\n');
+  await poll();
+  assert.equal(statuses(events).length, 3);
+  await check('main', 1, 1);
+  assert.ok(!fs.existsSync(path.join(cwd, 'helper-ran')));
+  fs.mkdirSync(path.join(cwd, 'nested'));
+  for (const file of ['a', 'b']) fs.writeFileSync(path.join(cwd, 'nested', file), '');
+  const current = await check('main', 3, 1);
+  const late = Object.assign(new EventEmitter(), { writeHead() {}, write(data) {
+    assert.deepEqual(statuses(JSON.parse(data.slice(6)).events), [current]);
+  } });
+  feed.connect({}, late);
+  late.emit('close');
+  assert.ok(!JSON.stringify([events, feed.history()]).includes(path.basename(root)));
+  assert.doesNotMatch(JSON.stringify(events), /private\.txt|nested|upstream\.git/);
+  git('branch', '-m', 'ghp_private/' + 'x'.repeat(90));
+  await check('[masked]/' + 'x'.repeat(71), 3, 1);
+  git('update-ref', '--no-deref', 'HEAD', 'HEAD');
+  await check('detached', 3, null);
+  const savedPath = process.env.PATH;
+  try {
+    process.env.PATH = root;
+    await check(null);
+  } finally { process.env.PATH = savedPath; }
+  await check('detached', 3, null);
+  fs.renameSync(path.join(cwd, '.git'), path.join(root, 'former.git'));
+  await check(null);
+  for (const [i, file] of transcripts.entries()) {
+    fs.utimesSync(file, new Date(0), new Date(0));
+    await poll();
+    assert.equal(feed.chat(i ? 'second' : 'first'), undefined);
+    assert.equal(statuses(feed.history().events).length, 1 - i);
+  }
+});
+
+test('only followed local chats open, with a fresh folder check and a local POST', async t => {
+  const { root, claude, codex, base, start, connect } = await fixture(t);
+  const cwd = path.join(root, 'my project'), opened = path.join(root, 'opened');
+  fs.mkdirSync(cwd);
+  fs.appendFileSync(path.join(root, 'launcher.js'), `
+module.exports.openChat = async target => {
+  if (target.tool === 'codex') throw Error(target.cwd);
+  fs.writeFileSync(path.join(__dirname, 'opened'), JSON.stringify(target));
+};`);
+  const one = '11111111-1111-1111-1111-111111111111', two = one.replace('1', '2'), exec = one.replace('1', '3');
+  const transcript = path.join(claude, one + '.jsonl');
+  fs.writeFileSync(transcript, line({ type: 'assistant' }));
+  for (const [id, folder] of [['share', '\\\\host.invalid\\share'], ['network', '//host.invalid/share'], ['rel', 'work'], ['other', cwd]]) {
+    fs.writeFileSync(path.join(claude, id + '.jsonl'), line({ type: 'assistant', cwd: folder }));
+  }
+  for (const id of [two, exec]) fs.writeFileSync(path.join(codex, id + '.jsonl'),
+    line({ type: 'session_meta', payload: { id, cwd, source: id === exec ? 'exec' : 'cli' } }));
+  await start();
+  const url = base + '/api/station/chat';
+  const post = (s, headers = { origin: base }) => fetch(url, { method: 'POST', headers, body: JSON.stringify({ s, cwd: root }) });
+  assert.equal((await post(two)).status, 404);
+  const { events, next } = await connect();
+  const info = Object.fromEntries(events.filter(e => e.k === 'session').map(e => [e.s, e]));
+  assert.equal(info[two].chat, 'chat');
+  assert.equal(info[exec].chat, 'project');
+  assert.equal(info.other.chat, 'project');
+  for (const id of [one, 'share', 'network', 'rel']) assert.ok(!('chat' in info[id]));
+  fs.appendFileSync(transcript, line({ type: 'assistant', cwd }));
+  let update;
+  do { update = await next(); } while (update.k !== 'session');
+  assert.equal(update.s, one);
+  assert.equal(update.chat, 'chat');
+  assert.ok(!JSON.stringify([events, update]).includes(path.basename(root)));
+  for (const headers of [{}, { origin: 'null' }, { origin: 'http://evil.example' }, { origin: base.slice(7) }]) {
+    assert.equal((await post(one, headers)).status, 403);
+  }
+  const foreign = await new Promise((resolve, reject) => {
+    http.request(url, { method: 'POST', headers: { host: 'evil.example', origin: base } }, res => {
+      res.resume(); resolve(res.statusCode);
+    }).on('error', reject).end(JSON.stringify({ s: one }));
+  });
+  assert.equal(foreign, 403);
+  assert.equal((await fetch(url, { method: 'POST', headers: { origin: base }, body: '{' })).status, 400);
+  assert.equal((await post('x'.repeat(2001))).status, 413);
+  for (const id of ['unknown', 'share', 'network', 'rel', cwd, null, [one], {}]) assert.equal((await post(id)).status, 404);
+  const failed = await post(two);
+  assert.equal(failed.status, 500);
+  assert.ok(!(await failed.text()).includes(path.basename(root)));
+  assert.ok(!fs.existsSync(opened));
+  assert.deepEqual(await (await post(one)).json(), { ok: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(opened)), { tool: 'claude', id: one, cwd: fs.realpathSync.native(cwd), chat: 'chat' });
+  fs.rmdirSync(cwd);
+  fs.writeFileSync(cwd, 'now a file');
+  assert.equal((await post(one)).status, 404);
 });
 
 test('only files edited inside a followed project open, by opaque id and from this page', async t => {
