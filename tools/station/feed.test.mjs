@@ -313,18 +313,39 @@ test('Station keeps descriptions separate from full masked commands, including b
   }
 });
 
-test('only Codex exec runs finish without waiting, even beyond the tail window', async t => {
+test('Codex exec runs finish without waiting, even beyond the tail window or after a question', async t => {
   const { codex, start, connect } = await fixture(t);
   for (const payload of [{ id:'cli', source:'cli' }, { id:'desktop', originator:'codex_desktop' },
     { id:'batch', originator:'codex_exec' }, { id:'long', source:'exec' }]) {
     fs.writeFileSync(path.join(codex, payload.id + '.jsonl'), line({ type:'session_meta', payload }) +
-      (payload.id === 'long' ? 'x'.repeat(2 * 1024 * 1024) + '\n' : '') + event('task_complete'));
+      (payload.id === 'long' ? 'x'.repeat(2 * 1024 * 1024) + '\n' : '') +
+      item('AgentMessage', { content: 'Shall I go on?' }) + event('task_complete'));
   }
   await start();
   const { events } = await connect();
   const ends = events.filter(e => e.k === 'end');
   assert.equal(ends.length, 4);
   assert.deepEqual(ends.filter(e => e.finished).map(e => e.s).sort(), ['batch','long']);
+});
+
+test('a finished turn waits for the user only when its last message ends with a question', async t => {
+  const { claude, codex, start, connect } = await fixture(t);
+  const say = text => assistant([{ type: 'text', text }], { stop_reason: 'end_turn' });
+  const texts = { done: 'Pushed. Want more? Say so.', ask: 'Ready.\n\n**Shall I push it?**', arabic: 'هل أكمل؟' };
+  for (const [id, text] of Object.entries(texts)) {
+    fs.writeFileSync(path.join(claude, id + '.jsonl'), say(text));
+    fs.writeFileSync(path.join(codex, 'cx-' + id + '.jsonl'), line({ type: 'session_meta', payload: { id: 'cx-' + id, source: 'cli' } }) +
+      item('AgentMessage', { content: text }) + event('task_complete'));
+  }
+  fs.writeFileSync(path.join(claude, 'later.jsonl'), assistant([{ type: 'text', text: 'Which file?' }, tool('r', 'Read', { file_path: 'a.js' })]) +
+    assistant([], { stop_reason: 'end_turn' }));
+  fs.writeFileSync(path.join(codex, 'stopped.jsonl'), line({ type: 'session_meta', payload: { id: 'stopped', source: 'cli' } }) +
+    item('AgentMessage', { content: 'Which one?' }) + event('turn_aborted'));
+  await start();
+  const { events } = await connect();
+  const ends = events.filter(e => e.k === 'end');
+  assert.equal(ends.length, 8);
+  assert.deepEqual(ends.filter(e => !e.finished).map(e => e.s).sort(), ['arabic', 'ask', 'cx-arabic', 'cx-ask']);
 });
 
 test('rewind starts on connect, caps observations and expires them after an hour', async t => {

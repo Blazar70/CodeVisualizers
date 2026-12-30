@@ -56,7 +56,7 @@ The other worlds follow one Claude Code session. The Station shows all your acti
 - **Plan limits:** your 5-hour and weekly usage, with the time each one resets.
 - **Chat size** on the Tools tab and in Station’s Limits panel suggests when to run `/clear` or start a new Codex chat.
   Save open work to your notes first. The old chat stays available with `/resume`.
-- **"Waiting for you":** a cue when Claude has stopped and needs your input or approval (see [Permission prompts](#permission-prompts)).
+- **"Waiting for you":** a cue when Claude needs your approval (see [Permission prompts](#permission-prompts)). In the Station it also shows when a finished turn ends with a question. Any other finished turn shows as finished.
 - **Cameras** (Ironworks and Grimm): `1` orbit, `2` follow, `3` CCTV, `4` free.
 - **The Casebook** (`/casebook`): your recent sessions across all projects, with time, cost, tools, edits and failures per prompt. Open it with **Past sessions and replays** on the Tools tab, or in Settings in The Station.
 - **Session picker and replay:** follow any session, not only the newest, or replay one from the start.

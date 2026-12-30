@@ -1560,7 +1560,7 @@ function restStatus() {
   if (run) return [hex((CAT[run.cat] || CAT.other).c), `running · ${toolText(run)} · ${Math.max(0, Math.round((Date.now() - run.t) / 1000))}s`];
   if (turnOpen && Date.now() - lastEvAt < STALE) return ['#b57bff', 'thinking…'];
   if (bgLive()) { const j = bgJobs.values().next().value; return ['#ffb000', `waiting on ${j.label} · ${Math.max(0, Math.round((Date.now() - j.t) / 1000))}s`]; }
-  return ['#8d92b3', 'waiting for you'];
+  return ['#8d92b3', 'ready'];
 }
 
 // Plan usage bars (5-hour and weekly windows), from the server's 'limits' event.

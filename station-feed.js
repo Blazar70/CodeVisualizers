@@ -16,6 +16,8 @@ const mask = x => str(x)
   .replace(/\b(Bearer\s+)[^\s"',;]+/gi, '$1[masked]')
   .replace(/\b(password["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[masked]')
   .replace(/\b(postgres(?:ql)?:\/\/[^:\s/]+:)[^@\s]+@/gi, '$1[masked]@');
+// A finished turn waits for the user only when its last message ends with a question.
+const asks = x => /[?\u061f][\s"'*_\x60)\]\u201d\u2019]*$/.test(str(x));
 const safe = x => envFile(str(x)) ? '[.env hidden]' : mask(x);
 const within = (dir, file) => {
   const way = path.relative(dir, file);
@@ -429,6 +431,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       if (replay) e.r = 1;
       if (k === 'end') s.end = e;
       if (!ag && ['prompt', 'think', 'say', 'tool'].includes(k)) s.end = null;
+      if (!ag && (k === 'prompt' || k === 'tool')) s.asks = false;
       if (k === 'bg') e.ag = ag;
       if (k === 'bg') s.jobs.set(e.id, e);
       if (k === 'agent') s.agents.set(e.ag, e);
@@ -518,7 +521,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     function finishTurn(status) {
       if (ag) return finishAgent(ag, status);
       for (const e of s.tools.values()) if (!e.ag) result(e.id, status !== 'completed', ag, status === 'completed');
-      send('end', s.exec ? { finished: true } : {});
+      send('end', s.exec || status !== 'completed' || !s.asks ? { finished: true } : {});
     }
 
     if (s.info.tool === 'claude') {
@@ -531,6 +534,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
       if (o.type === 'assistant') {
         for (const b of array(content)) {
           if (b?.type === 'thinking') send('think', { ag });
+          if (!ag && b?.type === 'text' && str(b.text).trim()) s.asks = asks(b.text);
           if (b?.type === 'text' && str(b.text).trim()) send('say', { ag, text: short(b.text).replace(/[*_\x60#>|]+/g, '') });
           if (b?.type !== 'tool_use' || !str(b.id) || !str(b.name)) continue;
           const input = b.input || {};
@@ -655,6 +659,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) 
     if (item.type === 'UserMessage' || item.type === 'AgentMessage') {
       const text = str(item.content) || array(item.content).map(x => str(x?.text)).filter(Boolean).join(' ');
       if (!text) return;
+      if (item.type === 'AgentMessage' && !ag) s.asks = asks(text);
       if (item.type === 'AgentMessage') send('say', { ag, text: short(text) });
       else if (!ag) {
         const prompt = short(text, 140);
