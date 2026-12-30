@@ -1,4 +1,4 @@
-const worlds = ['ironworks', 'grimm', 'kitchen', 'casebook', 'station'];
+const worlds = ['ironworks', 'grimm', 'kitchen', 'station'];
 
 function localUrl(port, world) {
   if (!/^\d+$/.test(port) || +port < 1 || +port > 65535 || !worlds.includes(world)) return;

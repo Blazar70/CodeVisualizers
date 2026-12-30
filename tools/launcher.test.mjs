@@ -34,8 +34,8 @@ test('no-open, explicit flag, saved choice, interactive question, browser', asyn
   assert.equal(asked, 1);
 });
 
-test('VS Code and browser target the same five local worlds', async () => {
-  for (const world of ['ironworks','station','grimm','kitchen','casebook']) {
+test('VS Code and browser target the same four local worlds', async () => {
+  for (const world of ['ironworks','station','grimm','kitchen']) {
     const opened = [];
     const hooks = { check: () => true, open: url => opened.push(url) };
     const args = world === 'ironworks' ? [] : ['--' + world];

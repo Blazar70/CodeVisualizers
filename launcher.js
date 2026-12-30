@@ -77,7 +77,7 @@ async function openFile(file, open = launch) {
 async function openPage(args, port, { check = installed, open = launch, warn = console.warn } = {}) {
   const mode = await choose(args).catch(() => 'browser');
   if (mode === 'none') return;
-  const world = ['station', 'grimm', 'kitchen', 'casebook'].find(w => args.includes('--' + w)) || 'ironworks';
+  const world = ['station', 'grimm', 'kitchen'].find(w => args.includes('--' + w)) || 'ironworks';
   const url = localUrl(port, world);
   if (!url) return;
   if (mode === 'vscode') {

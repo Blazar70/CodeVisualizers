@@ -203,7 +203,8 @@ async function lights(page) {
   await page.locator('#code .tab').click()
   for (const level of ['full','low']) {
     await page.locator('[popovertarget=settings]').click()
-    assert.deepEqual(await page.locator('#settings nav a').evaluateAll(links=>links.map(a=>a.pathname)),['/','/grimm','/kitchen','/casebook'])
+    assert.deepEqual(await page.locator('#settings nav a').evaluateAll(links=>links.map(a=>a.pathname)),['/','/grimm','/kitchen'])
+    assert.equal(await page.locator('#settings > a[href="/casebook"]').count(),1)
     await page.locator('#effects button[value='+level+']').click()
     await page.keyboard.press('Escape')
     await page.reload()

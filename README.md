@@ -52,7 +52,7 @@ The other worlds follow one Claude Code session. The Station shows all your acti
   Save open work to your notes first. The old chat stays available with `/resume`.
 - **"Waiting for you":** a cue when Claude has stopped and needs your input or approval (see [Permission prompts](#permission-prompts)).
 - **Cameras** (Ironworks and Grimm): `1` orbit, `2` follow, `3` CCTV, `4` free.
-- **The Casebook** (`/casebook`): your recent sessions across all projects, with time, cost, tools, edits and failures per prompt.
+- **The Casebook** (`/casebook`): your recent sessions across all projects, with time, cost, tools, edits and failures per prompt. Open it with **Past sessions and replays** on the Tools tab, or in Settings in The Station.
 - **Session picker and replay:** follow any session, not only the newest, or replay one from the start.
 - **Tools tab** (right edge): pick a session, turn on desktop alerts or a chime, set a budget per session, see how long your 5-hour limit will last, and hide every panel with `H`.
 
@@ -80,7 +80,7 @@ It opens `http://localhost:4747` and follows your most recent Claude Code sessio
 
 ### Choose where visualizers open
 
-The first time you run `node server.js` in a terminal, choose **Browser** (Enter) or **VS Code tab** (2). The choice is saved in `~/.claude-orbit.json` for all five pages. Change it under **Tools → Open in** or **Settings → Open in** in The Station. It takes effect on the next start.
+The first time you run `node server.js` in a terminal, choose **Browser** (Enter) or **VS Code tab** (2). The choice is saved in `~/.claude-orbit.json` for every world. Change it under **Tools → Open in** or **Settings → Open in** in The Station. It takes effect on the next start.
 
 To use a VS Code tab, make sure the `code` command is on your PATH and run this command once to install the included extension.
 
@@ -96,7 +96,7 @@ For one start, use `--open=vscode`, `--open=browser` or `--open=none`. These ove
 
 ```sh
 node server.js my-project      # only follow sessions whose project name contains "my-project"
-node server.js --grimm         # or --kitchen, --casebook, --station
+node server.js --grimm         # or --kitchen, --station
 node server.js --no-open       # don't open a tab or browser
 node server.js --no-live-usage # don't fetch plan usage (see Privacy)
 PORT=5000 node server.js       # use another port
