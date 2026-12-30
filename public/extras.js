@@ -15,6 +15,7 @@
   .xtMeter{height:5px;border-radius:3px;background:#2b2836;overflow:hidden}.xtMeter i{display:block;height:100%;width:0;background:var(--a);transition:width .3s}.xtMeter.over i{background:#ff4d5e}
   .xtBtn{background:#211f2b;border:1px solid rgba(255,255,255,.2);border-radius:4px;padding:5px 10px}.xtBtn:hover{background:#302d3d}.xtBtn kbd{font:inherit;color:var(--a)}
   #xtTip{position:fixed;z-index:9;left:50%;bottom:28px;transform:translateX(-50%);background:rgba(14,13,20,.92);color:#eceaf2;border-radius:6px;padding:8px 14px;font:12px ui-monospace,Consolas,monospace;pointer-events:none;transition:opacity .5s}
+  #xtOpen button{background:#211f2b;border:1px solid #514d60;border-radius:4px;padding:5px 9px}#xtOpen button:hover{border-color:var(--a)}#xtOpen button[aria-pressed=true]{background:var(--a);color:#14121a}#xtOpen small{display:block;margin-top:5px;color:#aaa6b8}
   @media (prefers-reduced-motion:reduce){#xt *,#xt *::after,#xtTip{transition:none!important}}
   #xtReplay{position:fixed;z-index:9;left:50%;top:14px;transform:translateX(-50%);display:flex;gap:6px;align-items:center;background:rgba(12,12,14,.93);border:1px solid #444;padding:5px 9px;font:12px ui-monospace,Consolas,monospace;color:#eee}#xtReplay button{font:inherit;color:#eee;background:#1b1b1e;border:1px solid #555;padding:2px 7px;cursor:pointer}#xtReplay button[aria-pressed=true]{background:#c8623c}#xtBar{width:150px;height:6px;background:#333}#xtBar i{display:block;height:100%;width:0;background:#e8a84a}
   body.kiosk .hud,body.kiosk #tl,body.kiosk #tr,body.kiosk #xt{display:none!important}`;
@@ -24,6 +25,7 @@
   el.innerHTML = `<button id="xtTab" type="button" aria-expanded="false" aria-controls="xtBody">TOOLS</button><div id="xtBody" role="region" aria-label="Tools" hidden>
     <section><h2>Session</h2><select id="xtSess" aria-label="Session to follow"><option value="">Newest session (automatic)</option></select>
       <a href="/casebook" target="_blank" rel="noopener">Past sessions and replays</a></section>
+    <section><h2>Open in</h2><div id="xtOpen"></div></section>
     <section><h2>Alerts</h2>${toggle('xtAlert', 'Desktop alerts', 'when Claude finishes or gets stuck')}${toggle('xtChime', 'Chime', 'a sound with each alert')}</section>
     <section><h2>Spending</h2><div class="xtRow"><label for="xtBudget">Budget per session, $</label><input id="xtBudget" type="number" min="0" step="0.5" placeholder="none"></div>
       <div id="xtBudM" class="xtMeter" hidden><i></i></div><div id="xtCost">No cost reported yet</div></section>
@@ -31,7 +33,13 @@
     <section><div class="xtRow"><span>Wallpaper mode</span><button id="xtHide" class="xtBtn" type="button">Hide panels <kbd>H</kbd></button></div></section></div>`;
   document.body.append(el);
   const $ = s => document.querySelector(s), S = { alert: store.get('alert', false), chime: store.get('chime', false), budget: store.get('budget', 0) };
-  const show = on => { $('#xtBody').hidden = !on; $('#xtTab').setAttribute('aria-expanded', String(on)); if (on) loadSessions(); };
+  const show = on => {
+    $('#xtBody').hidden = !on; $('#xtTab').setAttribute('aria-expanded', String(on));
+    if (on) {
+      loadSessions();
+      import('/open-in.js').then(m => m.showOpenIn($('#xtOpen'))).catch(() => { $('#xtOpen').textContent = 'Settings unavailable.'; });
+    }
+  };
   $('#xtTab').onclick = () => show($('#xtBody').hidden);
   addEventListener('pointerdown', e => { if (!$('#xtBody').hidden && !el.contains(e.target)) show(false); });
   el.addEventListener('keydown', e => { if (/INPUT|SELECT/.test(e.target.tagName)) e.stopPropagation(); /* typing a number here must not switch cameras */ if (e.key === 'Escape' && !$('#xtBody').hidden) { e.stopPropagation(); show(false); $('#xtTab').focus(); } });

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vesper Station</title>
+<link rel="icon" href="data:,">
+<style>
+:root {color-scheme:dark; --ink:#071115; --line:#284341; --text:#e3f5ed; --soft:#a3beb7;
+  --green:#8bf9b4; --bar:#102323; --rail:336px; font:13px/1.4 Consolas,"Liberation Mono",monospace; color:var(--text)}
+* {box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#41695e #0a1719}
+body {margin:0;overflow:hidden;background:var(--ink)}
+button {background:none;color:inherit;font:inherit;cursor:pointer;border:0;padding:0}
+button:hover,button[aria-pressed=true] {background:#1d3b36;color:var(--green)}
+button:focus-visible,canvas:focus-visible {outline:2px solid #ffdf91;outline-offset:-3px}
+svg {width:18px;height:18px;stroke:currentColor;stroke-width:1.7;fill:none;flex:none}
+header,.tools,.mode,h1,.heading,.tab,.counts,.row,.file,.meter,.foot {display:flex;align-items:center}
+header {height:58px;position:fixed;inset:0 0 auto;gap:16px;padding:0 16px;border-bottom:1px solid var(--line);background:#0a171a}
+h1 {font:bold 17px/1 Consolas,monospace;text-transform:uppercase;letter-spacing:1.5px;gap:10px;margin:0;white-space:nowrap}
+h1 svg {width:32px;height:32px;color:var(--green);filter:drop-shadow(0 0 6px #55f09d55)}
+.mode {gap:7px;font-weight:bold;font-size:12px;text-transform:uppercase;color:var(--green);letter-spacing:1px}
+.mode:before,.dot {content:'';width:7px;height:7px;background:currentColor;box-shadow:0 0 8px currentColor;flex:none;border-radius:50%}
+.mode[data-kind=error] {color:#ff947a}
+.mode[data-kind=demo] {color:#ffcd81}
+.tools {margin-left:auto;gap:4px}
+.tools button,.expand,.close {display:flex;align-items:center;justify-content:center;gap:7px;min-width:32px;height:32px;padding:0 8px;border:1px solid var(--line);border-radius:4px}
+.tools button {color:#c9e8da}
+#settings {inset:50px 12px auto auto;margin:0;padding:14px;background:#0a171a;color:var(--green);border:1px solid #446e5d;border-radius:4px;box-shadow:0 8px 22px #0009;max-width:calc(100vw - 24px)}
+#openIn button {margin:9px 6px 6px 0;border:1px solid #446e5d;border-radius:4px;padding:6px 10px;color:var(--text)}
+#openIn button[aria-pressed=true] {background:var(--green);color:var(--ink)}
+#openIn small {display:block;color:var(--soft)}
+#zoom {min-width:48px;text-align:center;color:var(--soft)}
+.counts {width:calc(var(--rail) - 16px);border-left:1px solid var(--line);height:100%;padding-left:16px;justify-content:space-between;gap:4px}
+.counts b {color:var(--green);font-size:16px}
+main {position:fixed;inset:58px var(--rail) 0 0;overflow:hidden}
+#world {display:block;touch-action:none;cursor:grab}
+#world:active {cursor:grabbing}
+#mini {position:absolute;left:14px;bottom:14px;border:1px solid #588a75;box-shadow:0 3px 14px #010911aa;background:#081419ed;line-height:0;padding:4px;border-radius:3px}
+#mini:before,#mini:after {content:'';position:absolute;width:9px;height:9px;border:solid var(--green);pointer-events:none}
+#mini:before {left:-1px;top:-1px;border-width:2px 0 0 2px}
+#mini:after {right:-1px;bottom:-1px;border-width:0 2px 2px 0}
+#radar {width:136px;height:96px;display:block}
+#quiet,#stop {position:absolute;border:1px solid #446e5d;background:#081918f5;box-shadow:0 5px 28px #0008}
+#quiet {top:50%;left:50%;width:min(85%,420px);transform:translate(-50%,-50%);text-align:center;padding:20px;margin:0;font-size:15px;color:var(--green);pointer-events:none}
+#stop {right:12px;bottom:14px;padding:8px 12px;color:var(--green);max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+aside {position:fixed;inset:58px 0 0 auto;width:var(--rail);background:#091516;border-left:1px solid var(--line);display:flex;flex-direction:column;overflow:auto}
+section {display:flex;flex-direction:column;min-height:38px;flex:none}
+section.open {flex:1 1 0;min-height:120px}
+#agents.open {flex:1.95 1 0}
+#code.open {flex:1.4 1 0}
+#limits.open {flex:0 0 auto;min-height:auto}
+.heading {flex:none;background:var(--bar);border-block:1px solid var(--line);color:var(--green);height:38px}
+.tab {flex:1;gap:9px;text-transform:uppercase;font-weight:bold;letter-spacing:1.3px;height:100%;padding:0 13px;text-align:left}
+.tab small {color:#afcec2;letter-spacing:0;font-size:12px}
+.tab:after {content:'';margin-left:auto;border:solid #95bdac;width:6px;height:6px;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.open .tab:after {transform:rotate(225deg);margin-top:4px}
+.expand,.close {border:0;margin-right:3px}
+.content {overflow:auto;min-height:0;flex:1;overscroll-behavior:contain}
+section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!important}
+.row {width:100%;gap:10px;min-height:33px;padding:6px 13px;text-align:left;border-bottom:1px solid #1c2f30}
+.row .dot {margin:0 3px}
+#agents .row {padding-block:4px}
+.data {min-width:0;flex:1}
+.data span,.file span,.foot span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.data .sub,.muted,time {color:var(--soft);font-size:12px}
+.row time {flex:none}
+.row .hot,.bad {color:#ffa18a}
+.row .good {color:var(--green)}
+.row .status {font-size:12px;flex:none}
+.muted {margin:12px 14px}
+.file {padding:7px 12px;gap:8px;position:sticky;top:0;background:#0e1d20;border-bottom:1px solid var(--line)}
+.file span {flex:1;direction:rtl;text-align:left;unicode-bidi:plaintext}
+.file b {color:var(--green)}
+.file .bad {color:#ff9d94}
+pre {margin:0;min-width:max-content;font:13px/1.5 Consolas,monospace;tab-size:2;color:#d0e1e0;padding-block:5px}
+pre div {padding:0 12px}
+.add {color:#a4ffbb;background:#103323}
+.del {color:#ffb7aa;background:#3d2023}
+.meter {gap:8px;padding:4px 13px;font-size:12px}
+.meter .track {height:6px;background:#263d39;flex:1}
+.track div {height:100%;background:var(--green)}
+.meter .period {width:32px}
+.meter .reset {width:112px;text-align:right;color:var(--soft)}
+.foot {justify-content:space-between;font-size:12px;padding:7px 13px 0}
+.foot span {color:var(--soft)}
+#limits .content {padding-bottom:9px}
+dialog {padding:0;width:min(90vw,960px);max-height:86vh;color:var(--text);background:#071316;border:1px solid #58977d;box-shadow:0 14px 60px #0009}
+dialog::backdrop {background:#02080cc9}
+dialog .heading {padding-left:14px;justify-content:space-between}
+dialog pre {font-size:16px}
+dialog .content {max-height:calc(86vh - 42px)}
+@media(max-width:1080px) {
+  :root {--rail:300px}
+  .counts {display:none}
+}
+@media(max-width:899px) {
+  main {inset:52px 0 46px}
+  header {padding:0 9px;height:52px;gap:12px}
+  h1 {font-size:14px;letter-spacing:.6px;gap:6px}
+  h1 svg {width:26px}
+  aside {inset:auto 0 0;width:auto;height:46px;flex-direction:row;overflow:visible;border:0;z-index:2}
+  section,section.open,#agents.open,#code.open,#limits.open {flex:1 1 0;min-width:0;min-height:0}
+  .heading {height:46px}
+  .tab {justify-content:center;gap:6px;padding:0;letter-spacing:.3px;font-size:12px}
+  .tab:after,.tab small {display:none}
+  .open .tab {background:#1d3b36;box-shadow:inset 0 -2px var(--green)}
+  aside .content {position:fixed;inset:auto 0 46px;height:min(46vh,370px);background:#091516fc;border-top:1px solid #548470;box-shadow:0 -14px 30px #03091577}
+  .expand {position:fixed;right:8px;bottom:calc(46px + min(46vh,370px) + 6px);background:#122a27;border:1px solid #548470}
+  #mini {left:8px;bottom:8px}
+  #radar {width:102px;height:72px}
+  body:has(section.open) #mini {display:none}
+  body:has(section.open) #stop {bottom:calc(46px + min(46vh,370px))}
+  #limits .content {height:auto;padding-block:8px}
+}
+@media(max-width:640px) {
+  .tools span:not(#zoom),#zoom {display:none}
+  .tools {gap:3px}
+  .tools button {min-width:29px;padding:0 5px}
+  .tab svg {display:none}
+}
+@media(max-width:460px) {
+  header {gap:6px}
+  h1 span {display:none}
+  .mode {letter-spacing:0;white-space:normal}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 10 12 5h9l6 6v10l-6 6H11l-5-5V11Z"/><path d="m5 15-3 5v3l5 1 19-9 4-5-1-2-5 1M12 13l4 8 5-10" stroke-width="2.3"/></svg><span>Vesper Station</span></h1>
+  <div role="status" class="mode" id="signal">Connecting</div>
+  <div class="tools">
+    <button id="minus" aria-label="Zoom out" title="Zoom out (−)"><svg viewBox="0 0 20 20"><path d="M3 10h14"/></svg></button>
+    <span id="zoom"></span>
+    <button id="plus" aria-label="Zoom in" title="Zoom in (+)"><svg viewBox="0 0 20 20"><path d="M3 10h14M10 3v14"/></svg></button>
+    <button id="fit" aria-label="Whole station" title="Whole station (0)"><svg viewBox="0 0 20 20"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg><span>Fit</span></button>
+    <button id="follow" aria-label="Follow busiest agent" aria-pressed="false" title="Follow busiest agent (F) · Stop (Esc)"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="6"/><path d="M10 1v5m0 8v5M1 10h5m8 0h5"/></svg><span>Follow</span></button>
+    <button popovertarget="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 20 20"><path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg></button>
+  </div>
+  <div class="counts"><span><b id="crewCount">0</b> agents</span><span><b id="jobCount">0</b> processes</span></div>
+</header>
+<div id="settings" popover>Open in<div id="openIn"></div></div>
+<main>
+  <canvas id="world" aria-label="Station map. Drag to pan, wheel or plus and minus to zoom, 0 to fit, F to follow, Escape to stop."></canvas>
+  <button id="mini" aria-label="Jump on minimap" title="Jump on minimap"><canvas id="radar" width="272" height="192"></canvas></button>
+  <p id="quiet" hidden>Nothing running. Start Claude or Codex and it appears here.</p>
+  <button id="stop" hidden aria-label="Stop following"></button>
+</main>
+<aside aria-label="Station monitors"></aside>
+<dialog aria-label="Expanded code"><div class="heading">CODE<button class="close" aria-label="Close expanded code"><svg viewBox="0 0 20 20"><path d="m4 4 12 12M4 16 16 4"/></svg></button></div></dialog>
+<script type="module" src="/station.js"></script>
+</body>
+</html>

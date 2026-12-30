@@ -1,0 +1,128 @@
+// Offline contract and movement checks. Run with node tools/station/test.mjs.
+import assert from 'node:assert/strict'
+import {rooms,fixtures,route,walkable,vacancy} from '../../public/station-map.js'
+import {Station} from '../../public/station-state.js'
+import {demo} from '../../public/station-demo.js'
+
+let samples=0
+function check(world) {
+  const occupied=new Set()
+  for (const a of world.crew.values()) {
+    assert.ok(walkable(a),a.id+' left the deck')
+    assert.ok(!fixtures.some(f=>Math.abs(a.x-f.x)<f.w/2 && Math.abs(a.y-f.y)<f.h/2),a.id+' entered furniture')
+    samples++
+    if (a.path.length || a.flight) continue
+    const pos=a.x+','+a.y
+    assert.ok(!occupied.has(pos),'Shared destination '+pos)
+    occupied.add(pos)
+  }
+}
+for (const room of Object.values(rooms)) {
+  const taken=[]
+  for (let i=0;i<12;i++) taken.push(vacancy(room,taken))
+  for (const p of [...room.spots,...taken]) {
+    assert.ok(walkable(p))
+    assert.ok(route(rooms.core.spots[0],p).every(walkable))
+  }
+}
+const fleet=new Station()
+for (let s=0;s<12;s++) fleet.ingest({k:'session',s,t:0,tool:'codex'})
+assert.equal(new Set([...fleet.sessions.values()].map(v=>v.pad)).size,12)
+check(fleet)
+for (const cat of ['edit','read','web','agent','shell']) {
+  for (let s=0;s<12;s++) fleet.ingest({k:'tool',s,ag:null,id:cat,cat,t:0})
+  for (let i=0;i<180;i++) {
+    fleet.tick(1/60,i*1000/60)
+    check(fleet)
+  }
+  assert.ok([...fleet.crew.values()].every(a=>!a.path.length))
+}
+for (const mode of ['empty','','busy']) {
+  const world=new Station()
+  let now=100000
+  const next=demo(mode,'42',e=>world.ingest(e,now),now)
+  const [agents,jobs]=mode==='empty'?[0,0]:mode==='busy'?[12,20]:[6,3]
+  assert.equal(world.crew.size,agents)
+  assert.equal(world.processes.size,jobs)
+  assert.equal(new Set([...world.processes.values()].map(p=>p.motor)).size,jobs)
+  assert.equal(world.pulses.length,0)
+  assert.ok([...world.crew.values()].every(a=>!a.path.length && !a.flight))
+  if (!agents) continue
+  assert.equal(world.busiest(now).edit.file,'src/orbit.ts')
+  for (let n=1;n<=12;n++) {
+    now+=3200
+    next()
+    if (n===2) assert.ok(world.finished[0].error)
+    if (n===3) assert.ok([...world.crew.values()].some(a=>a.ask))
+    for (let i=0;i<192;i++) {
+      world.tick(1/60,now+i*1000/60)
+      check(world)
+    }
+    if (n===5) assert.equal(world.crew.size,agents-1)
+    if (n===7) assert.equal(world.crew.size,agents)
+  }
+}
+const world=new Station()
+let t=0
+const send=(k,fields={})=>world.ingest({s:'s',ag:null,k,t:++t,...fields},t)
+send('unknown')
+assert.equal(world.crew.size,0)
+send('session',{tool:'codex',project:'<img>'})
+const a=[...world.crew.values()][0]
+for (const cat of ['web','edit','search','read','shell','other','agent','edit']) {
+  send('tool',{cat,id:cat})
+  for (let i=0;i<19;i++) { world.tick(.017,t); check(world) }
+}
+for (let i=0;i<180;i++) { world.tick(1/60,t); check(world) }
+assert.equal(a.path.length,0)
+assert.equal(a.room.id,'forge')
+send('result',{id:'shell',err:true})
+assert.ok(world.finished[0].error)
+send('agent',{ag:'sub'})
+send('agent',{ag:'sub',label:'Review'})
+assert.equal([...world.crew.values()][1].label,'Review')
+const reviewer=[...world.crew.values()][1]
+for (const [cmd,label,expected] of [
+  ['cd src && node test.js','Run checks','Run checks'],
+  ['cd "two words" && A=one B="two words" npm test',null,'npm test'],
+  ["cd 'a;b'; $env:PORT = '4800'; node server.js",null,'node server.js'],
+  ['export CI=true; cd src && yarn test',null,'yarn test'],
+  ['npm test && cd build',null,'npm test && cd build']
+]) {
+  send('tool',{cat:'shell',id:'check',cmd,label})
+  const p=[...world.processes.values()][0]
+  assert.equal(p.label,expected)
+  assert.equal(a.task,'Running '+expected)
+  assert.equal(a.cmd,cmd)
+  assert.equal(p.cmd,cmd)
+  send('result',{id:'check'})
+  assert.equal(world.finished[0].cmd,cmd)
+  assert.equal(a.cmd,undefined)
+}
+send('code',{file:'main.js'})
+assert.equal(world.editor(reviewer.id).edit,undefined)
+send('code',{ag:'sub',file:'review.js'})
+assert.equal(world.editor(),reviewer)
+assert.equal(world.editor(a.id).edit.file,'main.js')
+send('code',{file:'old.js',t:1})
+assert.equal(world.editor().edit.file,'review.js')
+send('agentdone',{ag:'sub',r:1})
+assert.equal(world.editor().label,'Review')
+send('code',{s:'other',file:'latest.js'})
+assert.equal(world.editor().edit.file,'latest.js')
+send('gone',{s:'other'})
+assert.equal(world.editor(),reviewer)
+send('end',{finished:true})
+assert.equal(a.task,'Finished')
+send('end')
+assert.equal(a.task,'Waiting for you')
+send('gone')
+assert.equal(world.editor(),undefined)
+assert.equal(world.crew.size,0)
+assert.equal(world.processes.size,0)
+world.ingest({k:'batch',events:[{k:'session',s:'s',t:10},{k:'end',s:'s',t:11,r:1}]})
+assert.equal(world.crew.size,1)
+assert.ok([...world.crew.values()][0].waiting)
+world.ingest({k:'batch',events:[]})
+assert.equal(world.crew.size,0)
+console.log('Passed contract, destinations, retargeting and '+samples+' movement samples.')

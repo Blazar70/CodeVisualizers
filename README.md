@@ -57,15 +57,30 @@ It opens `http://localhost:4747` and follows your most recent Claude Code sessio
 | Grimm | `http://localhost:4747/grimm` |
 | Kitchen | `http://localhost:4747/kitchen` |
 | Casebook | `http://localhost:4747/casebook` |
+| The Station | `http://localhost:4747/station` |
 
 **No session running?** Add `?demo` to any scene URL (for example `http://localhost:4747/kitchen?demo`) to see it driven by a made-up session.
+
+### Choose where visualizers open
+
+The first time you run `node server.js` in a terminal, choose **Browser** (Enter) or **VS Code tab** (2). The choice is saved in `~/.claude-orbit.json` for all five pages. Change it under **Tools → Open in** or **Settings → Open in** in The Station. It takes effect on the next start.
+
+To use a VS Code tab, make sure the `code` command is on your PATH and run this command once to install the included extension.
+
+```sh
+node server.js --install-vscode
+```
+
+This command packages the local extension with Windows' built-in `tar.exe` or `zip` on macOS and Linux, installs it, and exits. Normal starts never install anything. If VS Code or the extension is missing, the server opens your browser and keeps your preference. With the server running on the default port, **CodeVisualizers: Open** in the VS Code Command Palette also lets you pick a world.
+
+For one start, use `--open=vscode`, `--open=browser` or `--open=none`. These override the saved choice without changing it. `--no-open` always wins. With no flag or saved choice, redirecting input or output skips the question and opens the browser without saving.
 
 ### Options
 
 ```sh
 node server.js my-project      # only follow sessions whose project name contains "my-project"
-node server.js --grimm         # open on Grimm (or --kitchen)
-node server.js --no-open       # don't open a browser
+node server.js --grimm         # or --kitchen, --casebook, --station
+node server.js --no-open       # don't open a tab or browser
 node server.js --no-live-usage # don't fetch plan usage (see Privacy)
 PORT=5000 node server.js       # use another port
 ```

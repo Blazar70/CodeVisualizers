@@ -1,0 +1,15 @@
+{
+  "name": "codevisualizers",
+  "publisher": "blazar70",
+  "displayName": "CodeVisualizers",
+  "version": "1.0.0",
+  "engines": { "vscode": "^1.74.0" },
+  "extensionKind": ["ui"],
+  "main": "./extension.js",
+  "activationEvents": ["onUri"],
+  "contributes": {
+    "commands": [
+      { "command": "codevisualizers.open", "category": "CodeVisualizers", "title": "Open" }
+    ]
+  }
+}

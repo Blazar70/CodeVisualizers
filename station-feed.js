@@ -1,0 +1,519 @@
+// Local Station SSE feed. The older single-session parser owns none of this state.
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+
+const QUIET = 15 * 60_000, MAX = 24, HISTORY = 1500, WINDOW = 2 * 1024 * 1024;
+const str = x => typeof x === 'string' ? x : '';
+const array = x => Array.isArray(x) ? x : [];
+const envFile = x => /(?:^|[\\/\s"'=])\.env\b/i.test(x);
+const mask = x => str(x)
+  .replace(/\b(?:sk-[\w-]+|ghp_[\w-]+|AKIA[A-Z0-9]+)/gi, '[masked]')
+  .replace(/\b(Bearer\s+)[^\s"',;]+/gi, '$1[masked]')
+  .replace(/\b(password["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[masked]')
+  .replace(/\b(postgres(?:ql)?:\/\/[^:\s/]+:)[^@\s]+@/gi, '$1[masked]@');
+const safe = x => envFile(str(x)) ? '[.env hidden]' : mask(x);
+const project = cwd => path.basename(cwd.replace(/\\/g, '/'));
+const frame = ev => 'data: ' + JSON.stringify(ev) + '\n\n';
+
+function files(dir) {
+  try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+}
+function discover(root, depth, tool, result) {
+  for (const entry of files(root)) {
+    const file = path.join(root, entry.name);
+    if (depth && entry.isDirectory()) {
+      discover(file, depth - 1, tool, result);
+    } else if (!depth && entry.isFile() && entry.name.endsWith('.jsonl')) {
+      try {
+        const { size, mtimeMs } = fs.statSync(file);
+        const base = entry.name.slice(0, -6);
+        const id = tool === 'codex' ? base.match(/[\da-f-]{36}$/i)?.[0] || base : base;
+        result.push({ file, tool, id, size, mtime: mtimeMs });
+      } catch {} // the directory can change mid-scan
+    }
+  }
+}
+
+// Keep incomplete UTF-8 as bytes. Never parse the first fragment of a window.
+function readTail(f, cursor, visit) {
+  if (f.size < cursor.offset) Object.assign(cursor, { offset: undefined, rem: null });
+  if (cursor.offset === f.size) return;
+  let fd;
+  try {
+    fd = fs.openSync(f.file, 'r');
+    if (cursor.offset == null) {
+      cursor.offset = Math.max(0, f.size - WINDOW);
+      cursor.skip = cursor.offset > 0;
+      // Even when the tail starts mid-run, the first record identifies exec and subagents.
+      if (cursor.skip && f.tool === 'codex') {
+        const head = Buffer.allocUnsafe(WINDOW);
+        const n = fs.readSync(fd, head, 0, head.length, 0);
+        const end = head.subarray(0, n).indexOf(10);
+        if (end > 0) {
+          try {
+            const meta = JSON.parse(head.toString('utf8', 0, end));
+            if (meta.type === 'session_meta') visit(meta);
+          } catch {} // still read the tail
+        }
+      }
+    }
+    while (cursor.offset < f.size) {
+      const buf = Buffer.allocUnsafe(Math.min(WINDOW, f.size - cursor.offset));
+      const n = fs.readSync(fd, buf, 0, buf.length, cursor.offset);
+      if (!n) break;
+      cursor.offset += n;
+      const chunk = buf.subarray(0, n);
+      const data = cursor.rem?.length ? Buffer.concat([cursor.rem, chunk]) : chunk;
+      let start = 0, end;
+      while ((end = data.indexOf(10, start)) >= 0) {
+        if (!cursor.skip && end > start) {
+          try {
+            const line = data.toString('utf8', start, end);
+            if (!line.slice(0, 40).includes('"type":"api-request')) visit(JSON.parse(line));
+          } catch {} // malformed or unsupported record
+        }
+        cursor.skip = false;
+        start = end + 1;
+      }
+      if (data.length - start > WINDOW) cursor.skip = true;
+      cursor.rem = cursor.skip ? null : Buffer.from(data.subarray(start));
+    }
+  } catch {} finally { if (fd != null) fs.closeSync(fd); }
+}
+
+function editLines(change) {
+  let added = 0, removed = 0;
+  const lines = [];
+  function push(c, x) {
+    if (c === '+') added++;
+    if (c === '-') removed++;
+    if (lines.length < 60) lines.push({ c, x: mask(x).slice(0, 200) });
+  }
+  function block(c, raw) {
+    if (str(raw)) for (const x of raw.replace(/\r?\n$/, '').split(/\r?\n/)) push(c, x);
+  }
+  if (str(change.unified_diff)) {
+    let hunk = false;
+    for (const line of change.unified_diff.split(/\r?\n/)) {
+      if (line.startsWith('@@')) hunk = true;
+      else if (!hunk && /^(---|\+\+\+) /.test(line)) continue;
+      else if (/^[+ -]/.test(line)) push(line[0], line.slice(1));
+    }
+  } else {
+    for (const part of array(change.edits).length ? change.edits : [change]) {
+      block('-', part?.old_string);
+      block('+', part?.new_string);
+      block(part?.type === 'delete' ? '-' : '+', part?.content);
+    }
+  }
+  return { added, removed, lines };
+}
+
+// Desktop Codex can wrap several commands in one JS call. Extract only
+// literal tool arguments. Never run the wrapper or display its source.
+function commandsOf(name, args, input) {
+  const raw = args?.cmd ?? args?.command;
+  if (raw) return [str(array(raw).at(-1)) || str(raw)];
+  if (name !== 'exec') return [input];
+  const commands = [];
+  const literal = /\btools\.exec_command\s*\(\s*\{[^{}]*?\b(?:cmd|command)["']?\s*:\s*(["'\x60])((?:\\.|(?!\1)[^\\])*)\1/g;
+  for (const m of input.matchAll(literal)) commands.push(m[2].replace(/\\(["'\\])/g, '$1'));
+  return commands.length ? commands : [''];
+}
+
+module.exports = function stationFeed({ describe, clip, jobsDone, usdOf, rel }) {
+  const sessions = new Map(), cursors = new Map(), clients = new Set(), limits = new Map();
+  const claudeRoot = path.join(os.homedir(), '.claude', 'projects');
+  const codexRoot = path.join(os.homedir(), '.codex', 'sessions');
+  const short = (x, n = 120) => clip(safe(x), n);
+  let history = [], timer;
+
+  function publish(e) {
+    if (clients.size) {
+      const data = frame(e);
+      for (const res of clients) res.write(data);
+    }
+    if (!['gone', 'session', 'limits', 'cost', 'ask'].includes(e.k)) {
+      history.push(e);
+      if (history.length > HISTORY) history.shift();
+    }
+  }
+  function setLimits(who, five, week, t) {
+    const prev = limits.get(who);
+    if ((!five && !week) || prev?.t > t) return;
+    const e = { k: 'limits', who, five, week, t };
+    limits.set(who, e);
+    publish(e);
+  }
+
+  // Pin state independently of the activity log. A long-running operation can
+  // predate the entire log, and must appear exactly once in the initial batch.
+  function batch() {
+    const heads = [], live = [...limits.values()];
+    for (const s of sessions.values()) {
+      heads.push(s.info);
+      live.push(...s.agents.values(), ...s.jobs.values(), ...s.tools.values());
+      if (s.cost) live.push(s.cost);
+      if (s.end) live.push(s.end);
+    }
+    const pinned = new Set(live);
+    const room = Math.max(0, HISTORY - heads.length - live.length);
+    const recent = room ? history.filter(e => !pinned.has(e)).slice(-room) : [];
+    const current = ({ r, ...e }) => e;
+    return [...heads.map(current), ...recent.map(e => ({ ...e, r: 1 })), ...live.map(current)].slice(0, HISTORY);
+  }
+
+  function session(id, tool, mtime) {
+    const s = {
+      id, mtime, cwd: '', tools: new Map(), agents: new Map(), jobs: new Map(),
+      messages: new Map(), spent: 0, runs: new Map(),
+      info: { k: 'session', s: id, tool, project: '', title: '', model: '', t: mtime }
+    };
+    sessions.set(id, s);
+    publish(s.info);
+    return s;
+  }
+
+  function handle(s, o, ag, t, replay) {
+    const send = (k, fields) => {
+      const e = { k, s: s.id, t, ...fields };
+      if (replay) e.r = 1;
+      if (k === 'end') s.end = e;
+      if (!ag && ['prompt', 'think', 'say', 'tool'].includes(k)) s.end = null;
+      if (k === 'cost') s.cost = e;
+      if (k === 'bg') s.jobs.set(e.id, e);
+      if (k === 'agent') s.agents.set(e.ag, e);
+      publish(e);
+      return e;
+    };
+    function info(cwd, title, model) {
+      if (str(cwd)) s.cwd = cwd;
+      const prev = s.info;
+      const next = { project: mask(project(s.cwd)), title: short(title, 140) || prev.title, model: short(model, 80) || prev.model };
+      if (Object.keys(next).some(k => next[k] !== prev[k])) s.info = send('session', { tool: prev.tool, ...next });
+    }
+    function agent(id, label) {
+      const old = s.agents.get(id);
+      if (!old || (label && old.label !== label)) send('agent', { ag: id, label: label || id });
+    }
+    function finishAgent(id, status) {
+      for (const e of s.tools.values()) {
+        if (e.ag === id) result(e.id, status !== 'completed', id);
+      }
+      if (s.agents.delete(id)) send('agentdone', { ag: id, status });
+      if (s.jobs.get(id)?.agent) finishJob(id, status);
+    }
+    function finishJob(id, status) {
+      if (!s.jobs.delete(id)) return;
+      send('bgdone', { id, status });
+      if (s.agents.has(id)) finishAgent(id, status);
+    }
+    function fileName(x) {
+      if (!str(x)) return null;
+      return mask(/^(?:[a-z]:|[\\/])/i.test(x) ? rel(x, s.cwd) : x.replace(/\\/g, '/'));
+    }
+    function tool(id, name, cat, label, file = null, cmd = null) {
+      // A completion can refine an earlier shell start to a read or search.
+      // Keep the corrected version under the same ID in replay.
+      const key = (ag || '') + ':' + id;
+      const previous = s.tools.get(key);
+      if (previous) {
+        const index = history.indexOf(previous);
+        if (index >= 0) history.splice(index, 1);
+      }
+      const e = send('tool', { ag, id, name: mask(name), cat, label: short(label, 90), file, cmd: safe(cmd) || null });
+      s.tools.set(key, e);
+      return e;
+    }
+    function result(id, err, owner = ag) {
+      const key = (owner || '') + ':' + id;
+      const start = s.tools.get(key);
+      s.tools.delete(key);
+      send('result', { ag: owner, id, err: !!err });
+      return start;
+    }
+    function code(id, file, change) {
+      if (!file || envFile(file) || envFile(str(change.move_path))) return;
+      const edit = editLines(change);
+      if (edit.lines.length) send('code', { ag, id, file, ...edit });
+    }
+    function finishTurn(status) {
+      if (ag) return finishAgent(ag, status);
+      for (const e of s.tools.values()) if (!e.ag) result(e.id, status !== 'completed');
+      send('end', s.exec ? { finished: true } : {});
+    }
+
+    if (s.info.tool === 'claude') {
+      const m = o.message || {}, content = m.content;
+      if (!ag) info(o.cwd, o.aiTitle || o.customTitle, o.type === 'assistant' ? m.model : null);
+      // Claude's own total also covers models missing from the price table.
+      if (!ag && o.type === 'cost-state' && Number.isFinite(o.totalCostUSD) && o.totalCostUSD > s.spent) {
+        s.spent = o.totalCostUSD;
+        send('cost', { usd: s.spent });
+      }
+      if (ag && (o.type === 'assistant' || o.type === 'user')) agent(ag);
+      if (o.type === 'assistant') {
+        if (str(m.id) && m.usage) {
+          const prev = s.messages.get(m.id) || { out: 0, usd: 0 };
+          const out = m.usage.output_tokens, usd = usdOf(m.model, m.usage);
+          if (Number.isFinite(out) && out > prev.out) {
+            send('usage', { out: out - prev.out });
+            prev.out = out;
+          }
+          if (Number.isFinite(usd) && usd > prev.usd) {
+            s.spent += usd - prev.usd;
+            send('cost', { usd: s.spent });
+            prev.usd = usd;
+          }
+          s.messages.set(m.id, prev);
+        }
+        for (const b of array(content)) {
+          if (b?.type === 'thinking') send('think', { ag });
+          if (b?.type === 'text' && str(b.text).trim()) send('say', { ag, text: short(b.text).replace(/[*_\x60#>|]+/g, '') });
+          if (b?.type !== 'tool_use' || !str(b.id) || !str(b.name)) continue;
+          const input = b.input || {};
+          // Redact before describe clips a credential in the middle.
+          const d = describe(b.name, { ...input, command: safe(input.command), description: safe(input.description),
+            url: safe(input.url), query: safe(input.query), pattern: safe(input.pattern) }, s.cwd);
+          const file = mask(d.file) || null;
+          if (d.cat === 'shell') tool(b.id, b.name, d.cat, input.description, file, input.command);
+          else tool(b.id, b.name, d.cat, d.label, file, d.cmd);
+          if (d.cat === 'edit') code(b.id, file, input);
+        }
+        if (m.stop_reason === 'end_turn') finishTurn('completed');
+      }
+      if (o.type === 'user') {
+        for (const b of array(content)) {
+          if (b?.type !== 'tool_result' || !str(b.tool_use_id)) continue;
+          const start = result(b.tool_use_id, b.is_error);
+          const text = str(b.content) || str(b.content?.[0]?.text);
+          const job = /^Command running in background with ID: ([\w-]+)|^Async agent launched[\s\S]*?agentId: ([\w-]+)/.exec(text);
+          const label = start?.label || 'background job';
+          if (job) {
+            if (job[2]) agent(job[2], label);
+            send('bg', { id: job[1] || job[2], agent: !!job[2], label: start?.cmd ? start.label : label, cmd: start?.cmd });
+          } else if (start?.cat === 'agent' && str(o.toolUseResult?.agentId)) {
+            const id = o.toolUseResult.agentId;
+            agent(id, label);
+            finishAgent(id, b.is_error ? 'failed' : 'completed');
+          }
+        }
+        if (!ag && o.origin?.kind === 'human') {
+          const texts = typeof content === 'string' ? [content] : array(content).filter(b => b?.type === 'text').map(b => b.text);
+          const text = texts.find(x => str(x).trim() && !x.trim().startsWith('<'));
+          if (text) send('prompt', { text: short(text, 140) });
+        }
+      }
+      const notice = o.type === 'queue-operation' && o.operation === 'enqueue' ? o.content :
+        o.origin?.kind === 'task-notification' ? str(content) || content?.[0]?.text : null;
+      for (const job of jobsDone(notice)) finishJob(job.id, job.status);
+      return;
+    }
+
+    const b = o.payload;
+    if (!b) return;
+    const type = b.type;
+    if (o.type === 'session_meta' || o.type === 'turn_context') {
+      if (!ag && o.type === 'session_meta') {
+        s.exec = [b.originator, b.source].some(value => /^(?:codex[ _-])?exec$/i.test(str(value)));
+      }
+      if (!ag) info(b.cwd, null, b.model);
+      else if (o.type === 'session_meta') {
+        const sub = b.source?.subagent;
+        agent(ag, short(str(sub) || sub?.thread_spawn?.agent_nickname, 50));
+      }
+      return;
+    }
+    if (!s.runs.has(ag)) s.runs.set(ag, { calls: new Map(), out: 0 });
+    const run = s.runs.get(ag);
+    const calls = run.calls;
+    if (o.type === 'response_item') {
+      const id = str(b.call_id) || str(b.id);
+      if (!id) return;
+      if (type === 'custom_tool_call' || type === 'function_call') {
+        const name = str(b.name) || 'exec';
+        let args = b.arguments;
+        if (typeof args === 'string') {
+          try { args = JSON.parse(args); } catch { args = {}; }
+        }
+        if (name === 'wait' && args?.cell_id != null) {
+          for (const call of calls.values()) if (call.cell === String(args.cell_id)) call.parent = id;
+          return;
+        }
+        if (ag) agent(ag);
+        const input = str(b.input);
+        const commands = commandsOf(name, args, input);
+        for (const [index, cmd] of commands.entries()) {
+          const key = index ? id + ':' + index : id;
+          const cat = /apply_patch/.test(name) || (!cmd && /tools\.apply_patch\b/.test(input)) ? 'edit' :
+            /agent/.test(name) ? 'agent' : /web/.test(name) ? 'web' : /exec|shell|command/.test(name) ? 'shell' : 'other';
+          const e = tool(key, name, cat, cat === 'shell' && cmd ? args?.description : cat === 'edit' ? 'apply_patch' : name,
+            null, cat === 'shell' ? cmd : null);
+          // Dynamic JS can launch more commands after the first one finishes.
+          // Keep this wrapper open until its own output arrives.
+          const wrapper = name === 'exec' && !cmd && cat === 'shell';
+          calls.set(key, { parent: id, e, process: args?.session_id, wrapper });
+        }
+      } else if (type === 'custom_tool_call_output' || type === 'function_call_output') {
+        const output = str(b.output);
+        const cell = /Script running with cell ID (\w+)/.exec(output)?.[1];
+        const process = /(?:Process running with session ID |"session_id"\s*:\s*"?)(\d+)/i.exec(output)?.[1];
+        for (const [key, call] of calls) {
+          if (call.parent !== id) continue;
+          if (cell) { call.cell = cell; continue; }
+          if (process && !s.jobs.has(process)) send('bg', { id: process, label: call.e.label, cmd: call.e.cmd, agent: false });
+          if (!process && call.process != null) finishJob(String(call.process), 'completed');
+          result(key, /(?:Process exited with code |"exit_code"\s*:\s*)-?[1-9]/.test(output));
+          calls.delete(key);
+        }
+      }
+      return;
+    }
+    if (o.type !== 'event_msg') return;
+    if (type === 'task_started') {
+      if (ag) agent(ag);
+      send('think', { ag });
+    }
+    if (type === 'task_complete' || type === 'turn_aborted') {
+      calls.clear();
+      finishTurn(type === 'task_complete' ? 'completed' : 'aborted');
+    }
+    if (type === 'token_count') {
+      const total = b.info?.total_token_usage?.output_tokens;
+      if (Number.isFinite(total) && total > run.out) {
+        send('usage', { out: total - run.out });
+        run.out = total;
+      }
+      const window = w => Number.isFinite(w?.used_percent) ? {
+        used: w.used_percent, resets: Number.isFinite(w.resets_at) ? w.resets_at : str(w.resets_at) || null
+      } : null;
+      const rate = b.rate_limits;
+      if (rate) setLimits('codex', window(rate.primary), window(rate.secondary), t);
+    }
+    const item = b.item;
+    if (type !== 'item_completed' || !item) return;
+    if (ag) agent(ag);
+    if (item.type === 'UserMessage' || item.type === 'AgentMessage') {
+      const text = str(item.content) || array(item.content).map(x => str(x?.text)).filter(Boolean).join(' ');
+      if (!text) return;
+      if (item.type === 'AgentMessage') send('say', { ag, text: short(text) });
+      else if (!ag) {
+        const prompt = short(text, 140);
+        if (!s.info.title) info(null, prompt);
+        send('prompt', { text: prompt });
+      }
+    }
+    if (item.type === 'Reasoning') send('think', { ag });
+    const edit = item.type === 'FileChange';
+    if (!edit && item.type !== 'CommandExecution') return;
+    if (!ag && item.cwd) info(item.cwd);
+    const parsed = array(item.parsed_cmd);
+    const cmd = str(item.command) || str(array(item.command).at(-1)) || str(parsed[0]?.cmd);
+    const readOnly = parsed.length && parsed.every(p => /^(read|search|list_files)$/.test(p?.type));
+    const cat = edit ? 'edit' : readOnly ? parsed.some(p => p.type === 'search') ? 'search' : 'read' : 'shell';
+    const pending = [...calls.values()].filter(c => !c.wrapper);
+    // Most CommandExecution IDs here differ from the enclosing exec ID.
+    const command = safe(cmd) || null;
+    const call = calls.get(item.id) || pending.find(c => command && c.e.cmd === command) ||
+      pending.find(c => c.e.cat === (edit ? 'edit' : 'shell'));
+    const id = call?.e.id || str(item.id) || str(b.call_id);
+    if (!id) return;
+    const changes = edit && item.changes && typeof item.changes === 'object' ? Object.entries(item.changes) : [];
+    const file = fileName(edit ? changes[0]?.[0] : parsed[0]?.path);
+    const name = edit ? 'apply_patch' : 'exec_command';
+    const label = cat === 'shell' ? call?.e.label || item.description : edit ? name : cmd || name;
+    if (!call || call.e.cat !== cat || call.e.file !== file || (!edit && call.e.cmd !== command)) {
+      tool(id, name, cat, label, file, cmd);
+    }
+    calls.delete(id);
+    if (edit) for (const [file, change] of changes) if (change) code(id, fileName(file), change);
+    const process = item.process_id == null ? '' : String(item.process_id);
+    if (process && /^(running|in_progress)$/.test(item.status)) {
+      send('bg', { id: process, label: short(label, 90), cmd: command, agent: false });
+    } else if (process) finishJob(process, str(item.status) || 'completed');
+    result(id, /failed|aborted|declined|cancelled/.test(item.status) || (Number.isFinite(item.exit_code) && item.exit_code !== 0));
+  }
+
+  function poll() {
+    const cutoff = Date.now() - QUIET;
+    const all = [];
+    discover(claudeRoot, 1, 'claude', all);
+    discover(codexRoot, 3, 'codex', all);
+    const active = new Set(), rows = [];
+    function collect(f, owner, agentId) {
+      let cursor = cursors.get(f.file);
+      if (!cursor) {
+        cursor = { id: owner, ag: agentId };
+        cursors.set(f.file, cursor);
+      }
+      const replay = !clients.size;
+      const records = [];
+      readTail(f, cursor, o => {
+        if (!o || typeof o !== 'object') return;
+        if (f.tool === 'codex' && o.type === 'session_meta') {
+          const meta = o.payload, sub = meta?.source?.subagent;
+          const parent = str(sub?.thread_spawn?.parent_thread_id) || (sub && str(meta.session_id));
+          const id = str(meta?.id) || f.id;
+          cursor.id = parent || id;
+          if (parent && parent !== id) cursor.ag = id;
+        }
+        const time = typeof o.timestamp === 'number' ? o.timestamp : Date.parse(o.timestamp);
+        const t = Number.isFinite(time) ? time : cursor.time || f.mtime;
+        cursor.time = t;
+        records.push({ o, ag: cursor.ag || (o.isSidechain && str(o.agentId)) || null, t, replay });
+      });
+      const id = cursor.id;
+      const s = sessions.get(id) || session(id, f.tool, f.mtime);
+      s.mtime = active.has(id) ? Math.max(s.mtime, f.mtime) : f.mtime;
+      active.add(id);
+      for (const record of records) rows.push({ s, ...record });
+    }
+    for (const f of all.sort((a, b) => b.mtime - a.mtime)) {
+      const id = cursors.get(f.file)?.id || f.id;
+      const prev = sessions.get(id);
+      if (f.mtime < cutoff && !prev) continue;
+      if (active.size >= MAX && !active.has(id)) continue;
+      collect(f, id, null);
+      if (f.tool === 'claude') {
+        const subs = [];
+        discover(path.join(f.file.slice(0, -6), 'subagents'), 0, 'claude', subs);
+        for (const sub of subs) collect(sub, id, sub.id.replace(/^agent-/, ''));
+      }
+    }
+    rows.sort((a, b) => a.t - b.t);
+    for (const { s, o, ag, t, replay } of rows) {
+      try { handle(s, o, ag, t, replay); } catch {} // a bad field must not stall other sessions
+    }
+    for (const [id, s] of sessions) {
+      if (active.has(id) && (s.mtime >= cutoff || s.tools.size || s.jobs.size || s.agents.size)) continue;
+      sessions.delete(id);
+      history = history.filter(e => e.s !== id);
+      publish({ k: 'gone', s: id, t: Date.now() });
+    }
+  }
+
+  return {
+    connect(req, res) {
+      if (!timer) {
+        poll();
+        timer = setInterval(poll, 400);
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      res.write(frame({ k: 'batch', events: batch() }));
+      clients.add(res);
+      const keepAlive = setInterval(() => res.write(': ka\n\n'), 15000);
+      res.on('close', () => {
+        clearInterval(keepAlive);
+        clients.delete(res);
+        if (!clients.size) { clearInterval(timer); timer = null; }
+      });
+    },
+    ask(id, message) {
+      if (clients.size && str(id)) publish({ k: 'ask', s: id, text: short(message, 90), t: Date.now() });
+    },
+    limits({ five, week, at }) {
+      setLimits('claude', five, week, at || Date.now());
+    }
+  };
+};

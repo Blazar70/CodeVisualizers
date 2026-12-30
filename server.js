@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Claude Ironworks and Claude Grimm: tails Claude Code session transcripts and streams them to a 3D view.
-// Usage: node server.js [project-name-filter] [--no-open]
+// Usage: node server.js [project-name-filter] [--open=vscode|browser|none] [--no-open]
 // Reads ~/.claude/projects/**.jsonl. No dependencies, no model calls. One network call: plan usage from
 // api.anthropic.com once a minute with your Claude login (turn off with --no-live-usage).
 const http = require('http');
@@ -8,14 +8,19 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { exec } = require('child_process');
+const launcher = require('./launcher');
 
 const PORT = +process.env.PORT || 4747;
 const ROOT = path.join(os.homedir(), '.claude', 'projects');
 const args = process.argv.slice(2);
 const PIN = (args.find(a => !a.startsWith('--')) || '').toLowerCase();
-const OPEN = !args.includes('--no-open');
-const START = args.includes('--grimm') ? '/grimm' : args.includes('--kitchen') ? '/kitchen' : ''; // which page the shortcut lands on
+if (args.includes('--install-vscode')) {
+  launcher.install().catch(e => {
+    console.error('[ironworks] Could not install CodeVisualizers. Check that the code CLI is on PATH.', e.message);
+    process.exitCode = 1;
+  });
+  return;
+}
 
 const clients = new Set();
 let history = [];
@@ -53,10 +58,10 @@ function send(ev) {
 }
 
 const norm = p => p.replace(/\\/g, '/');
-function rel(p) {
+function rel(p, base = cwd) {
   if (!p || typeof p !== 'string') return null;
   const n = norm(p);
-  const c = norm(cwd);
+  const c = norm(base);
   if (c && n.toLowerCase().startsWith(c.toLowerCase() + '/')) return n.slice(c.length + 1);
   if (c && n.toLowerCase() === c.toLowerCase()) return null;
   return '⟂/' + n.split('/').filter(Boolean).slice(-2).join('/');
@@ -66,15 +71,15 @@ const clip = (s, n) => {
   return s.length > n ? s.slice(0, n - 1) + '…' : s;
 };
 
-function describe(name, input = {}) {
+function describe(name, input = {}, base = cwd) {
   const n = name || '';
-  if (/^(Read)$/.test(n)) return { cat: 'read', label: 'Read', file: rel(input.file_path) };
+  if (/^(Read)$/.test(n)) return { cat: 'read', label: 'Read', file: rel(input.file_path, base) };
   if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(n))
-    return { cat: 'edit', label: n, file: rel(input.file_path || input.notebook_path) };
+    return { cat: 'edit', label: n, file: rel(input.file_path || input.notebook_path, base) };
   if (/^(Bash|PowerShell|Monitor)$/.test(n))
     return { cat: 'shell', label: clip(input.description || input.command, 70), cmd: clip(input.command, 90) };
   if (/^(Grep|Glob)$/.test(n))
-    return { cat: 'search', label: `${n} ${clip(input.pattern, 50)}`, dir: input.path ? rel(input.path) : null };
+    return { cat: 'search', label: `${n} ${clip(input.pattern, 50)}`, dir: input.path ? rel(input.path, base) : null };
   if (/^(ToolSearch)$/.test(n)) return { cat: 'search', label: 'ToolSearch ' + clip(input.query, 40) };
   if (/^(WebFetch|WebSearch)$/.test(n) || /firecrawl/i.test(n))
     return { cat: 'web', label: clip(input.url || input.query || n, 70) };
@@ -248,6 +253,7 @@ function publishLimits(u, at) {
   const s = JSON.stringify(next);
   if (s === JSON.stringify(limits)) return;
   limits = next;
+  station.limits(next);
   for (const c of clients) c.write(`data: ${s}\n\n`);
 }
 function readLimits() {
@@ -330,6 +336,7 @@ function buildCases() {
   step();
 }
 const LOCAL_HOST = new RegExp(`^(localhost|127\\.0\\.0\\.1):${PORT}$`); // these routes show prompts from every project, so a page on another site can't reach them through a rebinding DNS name
+const station = require('./station-feed')({ describe, clip, jobsDone, usdOf, rel });
 const sendJson = (res, o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
 function api(req, res) {
   if (!LOCAL_HOST.test(req.headers.host || '')) { res.writeHead(403); return res.end(); }
@@ -351,19 +358,47 @@ function api(req, res) {
       let h = null; try { h = JSON.parse(body); } catch { return sendJson(res, { error: 'bad body' }, 400); }
       const ask = h.notification_type ? /permission|elicitation/.test(h.notification_type) : /permission/i.test(h.message || '');
       if (ask && current && h.session_id === current.sessionId) { const s = `data: ${JSON.stringify({ k: 'ask', text: clip(h.message, 90), t: Date.now() })}\n\n`; for (const c of clients) c.write(s); } // live only, not kept in history: a reload shouldn't replay an old prompt
+      if (ask) station.ask(h.session_id, h.message);
       sendJson(res, { ok: true });
     });
   }
-  if (u.pathname === '/api/follow' && req.method === 'POST') {
+  if (u.pathname === '/api/open' && req.method === 'GET') {
+    try { return sendJson(res, { open: launcher.saved() }); }
+    catch { return sendJson(res, { error: 'could not read preference' }, 500); }
+  }
+  if ((u.pathname === '/api/follow' || u.pathname === '/api/open') && req.method === 'POST') {
     const origin = req.headers.origin; if (origin && !LOCAL_HOST.test(origin.replace(/^https?:\/\//, ''))) { res.writeHead(403); return res.end(); }
     let body = ''; req.on('data', d => { body += d; if (body.length > 2000) req.destroy(); });
-    return req.on('end', () => { let id = null; try { id = JSON.parse(body).id; } catch { return sendJson(res, { error: 'bad body' }, 400); } if (id !== null && !listSessions().some(x => x.sessionId === id)) return sendJson(res, { error: 'not found' }, 404); followed = id; sendJson(res, { followed }); });
+    return req.on('end', () => {
+      let data;
+      try { data = JSON.parse(body); } catch { return sendJson(res, { error: 'bad body' }, 400); }
+      if (u.pathname === '/api/open') {
+        if (!launcher.valid(data?.open)) return sendJson(res, { error: 'bad choice' }, 400);
+        try { launcher.save(data.open); } catch { return sendJson(res, { error: 'could not save preference' }, 500); }
+        return sendJson(res, { open: data.open });
+      }
+      const id = data?.id;
+      if (id !== null && !listSessions().some(x => x.sessionId === id)) return sendJson(res, { error: 'not found' }, 404);
+      followed = id;
+      sendJson(res, { followed });
+    });
   }
   res.writeHead(404); res.end();
 }
 const INDEX = path.join(__dirname, 'public', 'index.html');
-const openUrl = url => exec(process.platform === 'win32' ? `start "" ${url}` : process.platform === 'darwin' ? `open ${url}` : `xdg-open ${url}`);
 const server = http.createServer((req, res) => {
+  const route = req.url.split('?')[0];
+  if (route === '/events/station') {
+    if (!LOCAL_HOST.test(req.headers.host || '')) { res.writeHead(403); return res.end(); }
+    return station.connect(req, res);
+  }
+  if (route === '/station' || /^\/station(?:-[\w.-]+)?\.js$/.test(route)) {
+    const html = route === '/station';
+    const file = path.join(__dirname, 'public', html ? 'station.html' : route.slice(1));
+    if (!fs.existsSync(file)) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': (html ? 'text/html' : 'text/javascript') + '; charset=utf-8', 'Cache-Control': 'no-cache' });
+    return fs.createReadStream(file).pipe(res);
+  }
   if (req.url.startsWith('/events')) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.write(`data: ${JSON.stringify({ k: 'batch', events: history })}\n\n`);
@@ -378,7 +413,7 @@ const server = http.createServer((req, res) => {
     return fs.createReadStream(path.join(__dirname, 'public', 'favicon.ico')).pipe(res);
   }
   if (req.url.startsWith('/api/')) return api(req, res);
-  if (req.url === '/extras.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }); return fs.createReadStream(path.join(__dirname, 'public', 'extras.js')).pipe(res); }
+  if (route === '/extras.js' || route === '/open-in.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }); return fs.createReadStream(path.join(__dirname, 'public', route.slice(1))).pipe(res); }
   if (/^\/(crew|office|render|city|nav)\.js$/.test(req.url)) { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' }); return fs.createReadStream(path.join(__dirname, 'public', req.url)).pipe(res); } // Ironworks' robots and furniture
   if (req.url === '/casebook') { if (!LOCAL_HOST.test(req.headers.host || '')) { res.writeHead(403); return res.end(); } res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return fs.createReadStream(path.join(__dirname, 'public', 'casebook.html')).pipe(res); }
   if (req.url.startsWith('/models/')) { // only plain file names from public/models, never a path
@@ -416,12 +451,11 @@ const server = http.createServer((req, res) => {
   // re-read as soon as Claude Code rewrites its config (it refreshes usage on its own schedule)
   readLimits(); fs.watchFile(CONFIG, { interval: 2000 }, readLimits);
   if (!args.includes('--no-live-usage')) fetchLimits();
-  if (OPEN) openUrl(url + START);
+  launcher.openPage(args, PORT);
 });
 server.on('error', e => {
   if (e.code !== 'EADDRINUSE') throw e;
   // Already running: just open the page and exit.
-  console.log(`[ironworks] already running on port ${PORT}, opening it`);
-  if (OPEN) openUrl(`http://localhost:${PORT}${START}`);
-  setTimeout(() => process.exit(0), 500);
+  console.log(`[ironworks] already running on port ${PORT}`);
+  launcher.openPage(args, PORT);
 });
