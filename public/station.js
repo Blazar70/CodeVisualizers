@@ -1,7 +1,8 @@
 import { W, H, rooms, links } from './station-map.js'
 import { Station, Replay, elapsed, name, needsUser, projectKey, resetTime, forecast, iconState,
-  alertsFor, quietAt, awayAfter, awaySummary, walkCrew } from './station-state.js'
+  alertsFor, quietAt, awayAfter, awaySummary, walkCrew, agentRank } from './station-state.js'
 import { renderer, paint } from './station-art.js'
+import { ramps } from './station-sprites.js'
 import { frameMeter, fuel } from './station-light.js'
 import { demo } from './station-demo.js'
 import { chatBlock } from './chat-size.js'
@@ -149,6 +150,17 @@ for (const p of Object.values(panels)) monitor.observe(p.section)
 let projectNames=new Map()
 const projectName = s => projectNames.get(projectKey(s)) ?? (s.project || 'Untitled')
 const owner = a => name(a)+' · '+projectName(a.session)
+const modelSize=a=>['','Small model','Medium model','Large model'][agentRank(a)]
+const badgeFill=s=>ramps[s.trim][3]
+const badgeInk=s=>s.trim==='coal'?'#ffffff':'#071115'
+function badge(el,a) {
+  el.className=a.ag==null?'badge':'badge small'
+  el.textContent=a.session.number
+  el.style.backgroundColor=badgeFill(a.session)
+  el.style.color=badgeInk(a.session)
+  el.style.setProperty('--tool',paint(a))
+  el.setAttribute('aria-hidden','true')
+}
 function filterCaption() {
   $('filter').textContent=project==null?'All projects ▾':'Only '+(projectNames.get(project) || 'Untitled')+' ▾'
 }
@@ -187,7 +199,7 @@ function agents(now) {
     if (!row) {
       row=node('button',body,'row')
       row.dataset.id=a.id
-      node('i',row,'dot')
+      node('span',row)
       const data=node('div',row,'data')
       node('span',data)
       const meta=node('div',data,'sessionMeta')
@@ -205,7 +217,7 @@ function agents(now) {
     if (sort && body.children[i]!==row) body.insertBefore(row,body.children[i])
     i++
     const [dot,data,time]=row.children
-    dot.style.color=paint(a)
+    badge(dot,a)
     const s=a.session, [ident,meta,status]=data.children, [title,usage]=meta.children
     const [task,chat]=status.children
     const advice=a.ag==null && s.advice
@@ -225,7 +237,9 @@ function agents(now) {
     task.classList.toggle('hot',a.ask || failed.has(a.id))
     usage.textContent=a.ag==null ? tokens(s.out)+(s.tool==='claude'?' · '+cost(s.usd):'')+(s.partial?' since opened':'') : ''
     time.textContent=elapsed(now-a.since)
-    row.title=[ident.textContent+' — '+task.textContent,title.textContent,usage.textContent,advice && chat.title,a.cmd].filter(Boolean).join('\n')
+    const identity='Agent '+s.number+' · '+ident.textContent
+    row.title=[identity+' — '+task.textContent,modelSize(a),title.textContent,usage.textContent,advice && chat.title,a.cmd].filter(Boolean).join('\n')
+    row.setAttribute('aria-label',row.title.replaceAll('\n',', ')+', '+time.textContent)
     row.setAttribute('aria-pressed',a.id===follow)
   }
   for (const el of old.values()) el.remove()
@@ -242,9 +256,14 @@ function agentCard(a) {
   card.hidden=!a
   if (!a) return
   const s=a.session, body=$('details')
-  $('agentName').textContent=owner(a)
+  const heading=$('agentName')
+  heading.replaceChildren()
+  badge(node('span',heading),a)
+  heading.append(owner(a))
+  heading.setAttribute('aria-label','Agent '+s.number+' · '+owner(a))
   body.replaceChildren()
-  node('div',body,'model',a.model || (a.ag!=null && s.model?'Session · ':'')+(s.model || 'Model unknown'))
+  const model=a.model || (a.ag!=null && s.model?'Session · ':'')+(s.model || 'Model unknown')
+  node('div',body,'model',[model,modelSize(a)].filter(Boolean).join(' · '))
   node('div',body,null,s.title || 'Untitled session')
   node('div',body,'sub','Session · '+tokens(s.out)+' · '+cost(s.usd)+(s.partial?' since opened':''))
   if (s.advice) chatBlock(node('div',body,'chatBlock'),projectName(s),s.advice)
@@ -689,18 +708,26 @@ function minimap() {
     mini.lineWidth=4
     mini.strokeRect(r.x,r.y,r.w,r.h)
   }
-  for (const a of world.crew.values()) {
-    mini.fillStyle=paint(a)
-    mini.strokeStyle='#06101a'
-    mini.beginPath()
-    mini.arc(a.x,a.y,12,0,Math.PI*2)
-    mini.fill()
-    mini.stroke()
-  }
   const w=screen.width/cam.z,h=screen.height/cam.z
   mini.strokeStyle='#dcffe4'
   mini.lineWidth=5
   mini.strokeRect(cam.x-w/2,cam.y-h/2,w,h)
+  mini.resetTransform()
+  mini.textAlign='center'
+  mini.textBaseline='middle'
+  for (const a of world.crew.values()) {
+    const s=a.session, size=a.ag==null?24:18
+    const x=Math.round(a.x*radar.width/W)-size/2, y=Math.round(a.y*radar.height/H)-size/2
+    mini.fillStyle='#06101a'
+    mini.fillRect(x-5,y-1,size+6,size+2)
+    mini.fillStyle=paint(a)
+    mini.fillRect(x-4,y,3,size)
+    mini.fillStyle=badgeFill(s)
+    mini.fillRect(x,y,size,size)
+    mini.fillStyle=badgeInk(s)
+    mini.font='bold '+(size-3)+'px Consolas,monospace'
+    mini.fillText(s.number,x+size/2,y+size/2+1,size-1)
+  }
 }
 function signal(text,kind) {
   connection=[text,kind]
@@ -743,7 +770,7 @@ $('rewind').onclick=async()=>{
   try {
     const history=isDemo ? {...demoLog,events:demoLog.events.slice(),end:Date.now()} :
       await (await fetch('/events/station/history')).json()
-    replay=new Replay(history)
+    replay=new Replay(history,live.sessions)
     replay.seek(replay.end) // start from what was on screen, then step back
     $('scrub').min=history.start
     $('scrub').max=history.end
@@ -943,9 +970,9 @@ function frame(stamp) {
   active=[...world.crew.values()].some(a=>a.path.length || a.flight) ||
     !reduced.matches && (world.pulses.length>0 || now-world.launch<1800)
   if (dirty || change || active || !reduced.matches) {
-    draw(world,cam,now,reduced.matches,follow,world.crew.get(cursor?.id) || hover,selected,fitScale,low)
+    const pending=draw(world,cam,now,reduced.matches,follow,world.crew.get(cursor?.id) || hover,selected,fitScale,low)
     if (dirty || change || active && stamp-lastMap>90) { minimap(); lastMap=stamp }
-    dirty=active && reduced.matches
+    dirty=(pending || active) && reduced.matches
     const work=performance.now()-start
     if (!low && !switched && meter(stamp,work)) saveEffects('low',true)
   }

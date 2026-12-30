@@ -1,4 +1,4 @@
-// Coordinates are deck pixels. Furniture occupies its base, with art rising above it.
+// Coordinates are map units. Furniture occupies its base, with art rising above it.
 export const W = 688, H = 504, rooms = {}, links = [], fixtures = [], machines = []
 function room(id, name, color, x, y, w, h, layout) {
   const r = rooms[id] = { id, name, color, x, y, w, h, doors: [], spots: [] }
@@ -39,14 +39,14 @@ room('core', 'Core', '#8dff94', 240, 168, 192, 144, (put, spot) => {
 room('forge', 'Forge', '#ffac57', 16, 256, 176, 144, (put, spot) => {
   for (const y of [48,100]) for (const x of [44,132]) {
     put('anvil', x, y, 48, 18)
-    spot(x, y + 20)
+    spot(x, y + 16)
   }
-  for (const y of [48,100]) for (const x of [44,132]) spot(x - 20, y + 20)
+  for (const y of [48,100]) for (const x of [44,132]) spot(x - 20, y + 16)
 })
 room('engine', 'Engine room', '#ffc862', 480, 256, 192, 176, (put, spot) => {
   for (const y of [44,76,108,140]) for (const x of [32,64,96,128,160]) {
     put('motor', x, y, 18, 14)
-    spot(x, y + 16)
+    spot(x - 16, y + 4, 'right')
   }
 })
 room('lounge', 'Lounge', '#ff957a', 240, 352, 192, 136, (put, spot) => {

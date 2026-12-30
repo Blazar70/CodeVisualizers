@@ -1,6 +1,9 @@
-import { W,H,rooms,fixtures,links } from './station-map.js'
+import { W,H,rooms,links } from './station-map.js'
 import { needsUser } from './station-state.js'
 
+// Room brightness, from an empty deck to a fully occupied one.
+const AMBIENT='#a8aab2', EMPTY=.12, OCCUPIED=1, ROOM_FILL=.54
+const SPRITE_LIGHT=.8, SPRITE_BLOOM=.32
 const round=Math.round, all=Object.values(rooms)
 export const paint = a => a.session.tool === 'codex' ? '#52eaff' : '#ff896e'
 export function fuel(limits) {
@@ -93,23 +96,20 @@ export function space(rand) {
   }
 }
 const inside=(r,x,y)=>x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h
-const strong=fixtures.filter(f=>!['motor','crate','cards'].includes(f.type))
-const core={x:336,y:234}, lamps=[...strong,core]
-for (const r of all) for (const dx of [16,r.w-16]) for (const dy of [20,r.h-10])
-  lamps.push({x:r.x+dx,y:r.y+dy})
-
-function floor(ctx,a,r,full,jobs) {
-  const x=round(a.x), y=round(a.y)
-  let dx=0,dy=0, nearest=Infinity
-  function consider(p) {
-    const u=x-p.x, v=y-p.y+6, d=u*u+v*v
-    if (d && d<nearest) { nearest=d; dx=u; dy=v }
+export function shadow(ctx,a,selected) {
+  const width=a.ag==null?14:11
+  pool(ctx,a.x,a.y+1,width,'#090626',.9,5)
+  if (selected) {
+    ctx.beginPath()
+    ctx.ellipse(a.x,a.y,width,5,0,0,Math.PI*2)
+    ctx.lineWidth=1.5
+    ctx.strokeStyle='#c3ffb4'
+    ctx.stroke()
   }
-  lamps.forEach(consider)
-  for (const p of jobs) consider(p.motor)
-  const scale=9/Math.sqrt(nearest)
-  pool(ctx,x+dx*scale,y+dy*scale,16,'#010414',.94,6)
-  if (!full || !r || x<r.x+16 || x>r.x+r.w-16 || y<r.y+21) return
+}
+function reflection(ctx,a,r) {
+  const x=round(a.x), y=round(a.y)
+  if (!r || x<r.x+16 || x>r.x+r.w-16 || y<r.y+21) return
   const depth=Math.min(20,r.y+r.h-10-y)
   if (depth<4) return
   ctx.fillStyle=paint(a)
@@ -135,26 +135,12 @@ function roomLights(r,k) {
     bright.fillStyle=k
     bright.fillRect(x-width/2,y-height/2,width,height)
   }
-  pool(map,cx,y+h*.54,w*.69,k,.36,h*.72)
-  pool(map,cx,y+h*.54,w*.69,'#d6e3ff',.22,h*.72)
+  pool(map,cx,y+h*.54,w*.8,'#ffffff',ROOM_FILL,h*.82)
   source(cx,y+4,64,.65,r.name.length*6+16,5)
-  for (let i=x+16;i<x+w-13;i+=48) {
-    source(i,y+20,34,.67,11)
-    source(i,y+h-9,27,.52,8)
+  for (let i=x+20;i<x+w-24;i+=24) source(i+6,y+h-5,24,.42,9,2)
+  for (const side of [x+5,x+w-5]) {
+    for (let j=y+30;j<y+h-16;j+=24) source(side,j+6,22,.48,3,9)
   }
-  for (const side of [x+5,x+w-6]) {
-    for (let j=y+21;j<y+h-13;j+=24) source(side,j,22,.48,3,6)
-  }
-  for (const f of strong) if (f.room===r) {
-    const forge=f.type==='anvil', screen=f.type==='scope'||f.type==='rack'
-    source(f.x,f.y-9,forge?47:37,forge?1.5:1,screen?32:12,forge?9:5)
-  }
-  if (r===rooms.core) {
-    pool(map,core.x,core.y,86,k,1.25)
-    for (const side of [-1,1]) source(core.x+side*36,240,26,.65,6,17)
-  }
-  if (r===rooms.lounge) for (const dx of [-80,80]) source(cx+dx,y+78,49,1,4,38)
-  if (r===rooms.hangar) for (const dx of [-31,31]) source(cx+dx,y+61,49,1,4,60)
   return {map:map.canvas,bright:bright.canvas,k}
 }
 export function lighting(deck) {
@@ -162,9 +148,9 @@ export function lighting(deck) {
   const states=all.map(r=>({r,level:0,entered:-Infinity,lights:null}))
   let previous, cacheKey
   const mask=layer()
-  mask.drawImage(deck,0,0)
-  function prepare(ctx,world,crew,jobs,now,low,reduce,ships) {
-    const gauge=fuel(world.limits), full=!low, animate=full && !reduce
+  mask.drawImage(deck,0,0,W,H)
+  function prepare(ctx,world,crew,jobs,now,low,reduce,sprites,gauge) {
+    const full=!low, animate=full && !reduce
     const dt=Math.min(1,Math.max(0,(now-previous)/1000))
     const initial=previous==null
     previous=now
@@ -176,7 +162,7 @@ export function lighting(deck) {
     }
     if (jobs.length) present.add(rooms.engine)
     const attention=crew.some(needsUser)
-    let key=[low,gauge.color,attention,...jobs.map(p=>p.motor.x+','+p.motor.y+','+p.error)].join(':')
+    let key=[low,gauge.color,attention].join(':')
     for (const s of states) {
       const busy=present.has(s.r), k=s.r===rooms.core?gauge.color:s.r.color
       if (busy && !s.busy && !initial && animate && now-s.entered>1000) s.entered=now
@@ -187,40 +173,27 @@ export function lighting(deck) {
       if (s.lights?.k!==k) s.lights=roomLights(s.r,k)
       key+='|'+round(s.level*32)
     }
-    // Settled robots stay in the cached mix while other robots cross the deck.
-    if (full) for (const a of location.keys()) if (!a.path.length)
-      key+='|'+a.x+','+a.y+paint(a)
-    function robotLight(layer,a) {
-      pool(layer,a.x,a.y-12,42,paint(a),1)
-      pool(layer,a.x,a.y-18,28,'#ffefdc',.72)
-    }
     const changed=key!==cacheKey
     if (changed) {
       cacheKey=key
       base.globalCompositeOperation='source-over'
-      base.fillStyle='#475370'
+      base.fillStyle=AMBIENT
       base.fillRect(0,0,W,H)
       base.globalCompositeOperation='lighter'
       bright.clearRect(0,0,W,H)
       bright.globalCompositeOperation='lighter'
       for (const {lights,level} of states) {
-        base.globalAlpha=.26+.74*level
+        base.globalAlpha=EMPTY+(OCCUPIED-EMPTY)*level
         base.drawImage(lights.map,0,0,W,H)
         if (full) {
-          bright.globalAlpha=.22+.78*level
+          bright.globalAlpha=base.globalAlpha
           bright.drawImage(lights.bright,0,0,W,H)
         }
       }
       base.globalAlpha=bright.globalAlpha=1
       for (const l of links) pool(base,l.x+(l.vertical?0:l.length/2),l.y+(l.vertical?l.length/2:0),43,'#94cce9',.46)
-      for (const {motor:{x,y},error} of jobs) {
-        const k=error?'#ff2217':rooms.engine.color
-        pool(base,x,y-4,error?54:24,k,error?1:.88)
-        if (full) pool(bright,x,y-4,error?32:12,k,error?.48:.55)
-      }
       if (attention) pool(base,336,379,55,'#ffad21',1)
       if (full) {
-        for (const a of location.keys()) if (!a.path.length) robotLight(base,a)
         glow.clearRect(0,0,W,H)
         glow.filter='blur(1.6px)'
         glow.drawImage(bright.canvas,0,0,W,H)
@@ -232,15 +205,6 @@ export function lighting(deck) {
       map.drawImage(base.canvas,0,0,W,H)
       map.globalCompositeOperation='lighter'
     }
-    if (full) for (const {r,lights,level} of states) {
-      ctx.fillStyle=lights.k
-      for (let x=r.x+16;x<r.x+r.w-13;x+=48) {
-        ctx.globalAlpha=.07+level*.12
-        ctx.fillRect(x-3,r.y+24,6,13)
-        ctx.fillRect(x-2,r.y+37,2,7)
-      }
-      ctx.globalAlpha=1
-    }
     const highlights=[]
     function emit(x,y,r,k,power) {
       if (full) {
@@ -248,13 +212,14 @@ export function lighting(deck) {
         highlights.push([x,y,r*.64,k,power*.45])
       }
     }
-    for (const [a,r] of location) {
-      floor(ctx,a,r,full,jobs)
-      if (full && a.path.length) robotLight(map,a)
-      if (!a.path.length && a.room===rooms.forge && !a.ask)
-        emit(a.x+10,a.y-20,36,'#ff9d32',animate?.3+.7*(1-now%800/800)**4:.42)
+    // Use the exact image being displayed, including when a new frame was deferred.
+    if (full) for (const {m,x,y} of sprites) {
+      for (const [dx,dy,r,k,power] of m.glows) {
+        const X=x+m.x+dx, Y=y+m.y+dy
+        pool(map,X,Y,r,k,power*SPRITE_LIGHT)
+        highlights.push([X,Y,r,k,power*SPRITE_BLOOM])
+      }
     }
-    for (const {x,y,k} of ships) for (const d of [-18,18]) emit(x+d,y+18,28,k,1)
     const pulses=[]
     if (!reduce) for (const {link:l,color,start} of world.pulses) {
       if (!l) continue
@@ -271,13 +236,17 @@ export function lighting(deck) {
       map.globalCompositeOperation='destination-in'
       map.drawImage(mask.canvas,0,0,W,H)
     }
-    return {gauge,states,pulses,green,highlights,beacon}
-  }
-  function finish(ctx,frame,jobs,ships,t,low,reduce) {
     ctx.save()
     ctx.imageSmoothingEnabled=true
     ctx.globalCompositeOperation='multiply'
     ctx.drawImage(map.canvas,0,0,W,H)
+    ctx.restore()
+    if (full) for (const [a,r] of location) reflection(ctx,a,r)
+    return {states,pulses,green,highlights,beacon}
+  }
+  function finish(ctx,frame,t,low,reduce) {
+    ctx.save()
+    ctx.imageSmoothingEnabled=true
     ctx.globalCompositeOperation='lighter'
     if (frame.beacon) {
       ctx.fillStyle='#ffb22d'
@@ -293,8 +262,6 @@ export function lighting(deck) {
     if (!low) {
       ctx.drawImage(glow.canvas,0,0,W,H)
       for (const args of frame.highlights) pool(ctx,...args)
-      for (const x of [300,372]) pool(ctx,x,240,24,frame.gauge.color,.5,2)
-      for (const {x,y,k} of ships) for (const d of [-18,18]) pool(ctx,x+d,y+18,24,k,.6,2)
       if (!reduce) {
         for (let i=0;i<5;i++) {
           const f=(t/3700+i*.2)%1
@@ -307,13 +274,8 @@ export function lighting(deck) {
             ctx.fillRect(r.x+round(19+i*16+Math.sin(i+t/2400)*5),r.y+25+round((i*27+t/180)%42),1,1)
           }
         }
-        const dx=round(t/170%65)
-        ctx.fillStyle='#d1fcff48'
-        if (dx<10) for (const f of strong) if (f.type==='tank'||f.type==='coil')
-          ctx.fillRect(f.x-5+dx,f.y-7,2,8)
       }
     }
-    for (const {motor:{x,y},error} of jobs) if (error) pool(ctx,x,y-4,48,'#ff2417',.32)
     if (frame.green) pool(ctx,576,330,130,'#34ff86',frame.green*.4)
     ctx.restore()
   }

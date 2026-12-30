@@ -19,7 +19,7 @@ header {height:58px;position:fixed;inset:0 0 auto;gap:16px;padding:0 16px;border
 h1 {font:bold 17px/1 Consolas,monospace;text-transform:uppercase;letter-spacing:1.5px;gap:10px;margin:0;white-space:nowrap}
 h1 svg {width:32px;height:32px;color:var(--green);filter:drop-shadow(0 0 6px #55f09d55)}
 .mode {gap:7px;font-weight:bold;font-size:12px;text-transform:uppercase;color:var(--green);letter-spacing:1px}
-.mode:before,.dot {content:'';width:7px;height:7px;background:currentColor;box-shadow:0 0 8px currentColor;flex:none;border-radius:50%}
+.mode:before {content:'';width:7px;height:7px;background:currentColor;box-shadow:0 0 8px currentColor;flex:none;border-radius:50%}
 .mode[data-kind=error] {color:#ff947a}
 .mode[data-kind=demo] {color:#ffcd81}
 .tools {margin-left:auto;gap:4px}
@@ -100,12 +100,13 @@ section.open {flex:1 1 0;min-height:120px}
 .content {overflow:auto;min-height:0;flex:1;overscroll-behavior:contain}
 section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!important}
 .row {width:100%;gap:10px;min-height:33px;padding:6px 13px;text-align:left;border-bottom:1px solid #1c2f30}
-.row .dot {margin:0 3px}
+.badge {display:inline-grid;place-items:center;width:20px;height:20px;flex:none;vertical-align:middle;font:bold 13px/1 Consolas,monospace;box-shadow:-3px 0 var(--tool)}
+.badge.small {width:16px;height:16px;font-size:11px}
+#agentName .badge {margin:0 8px 0 3px}
 #agents .row {padding-block:4px;position:relative}
 #agents .groupStart {box-shadow:inset 0 1px #42645d;background-color:#102525}
 #agents .groupStart:hover,#agents .groupStart[aria-pressed=true] {background-color:#1d3b36}
 #agents .nested {padding-left:30px}
-#agents .nested .dot {width:5px;height:5px}
 #agents .row time {position:absolute;top:4px;right:13px}
 #agents .data > span {padding-right:60px}
 .data {min-width:0;flex:1}

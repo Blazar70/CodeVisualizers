@@ -143,7 +143,7 @@ function robot(kind,p,{trim='gold',num,rank=0}={}) {
     const d=hypot(hx-X,hy-Y)
     const len=hy<Y-6?7.4:5.2 // raised arms telescope past the head
     if (d>len*2) { hx=X+(hx-X)*len*2/d; hy=Y+(hy-Y)*len*2/d }
-    const [ex,ey]=elbow(X,Y,hx,hy,side?(p.bend??1):s*(p.bend??1),len), far=side && !front, o={b:far?-.25:0}
+    const [ex,ey]=elbow(X,Y,hx,hy,side?(p.bend??1):s*(p.bend??1)*(hy<Y-4?-1:1),len), far=side && !front, o={b:far?-.25:0}
     limb(X,Y,ex,ey,1.5,S.steel,{b:far?-.35:-.1})
     limb(ex,ey,hx,hy,1.8,S.white,o)
     oval(X,Y,2.7,2.7,T,o)
@@ -321,7 +321,7 @@ export const actions={
     const reach=key(t,[0,0],[.06,1],[.1,1],[.17,.2],[.89,.2],[.95,1],[.98,1],[1,0])
     const pull=during(t,.09,.96)
     if (!out) return {view:turn?'side':'back',y:-reach*.8,x:turn?.6:reach*.7,hy:-reach*.5,ant:wave(t,3)*.6,
-      hands:turn?[[7,-12],[7.4,-13]]:[[-8.6,-9],[7+reach*2,-10-reach*16]],bend:1,
+      hands:turn?[[7,-12],[7.4,-13]]:[[-8.6,-9],[7+reach*7.4,-10-reach*17]],bend:1,
       tools:pull && !(t>.95)?[null,drive()]:undefined,eyes:'open'}
     const row=page<.86?(page/.86*3)%1:0, flip=key(page,[0,1],[.12,0],[.86,0],[1,1]), br=wave(t,3)*.35, end=during(t,.76,.86)
     return {view:'front',y:br,hy:.9+br*.4-(end?.8:0),ant:wave(t,3,.2)*.6,look:end?[0,0]:[row*2-1,.7],
@@ -338,8 +338,8 @@ export const actions={
   search:{frames:60,pose(t) {
     const found=during(t,.7,.94)
     if (found) {
-      const u=span(t,.7,.94), hop=-sin(PI*min(1,u*2.2))*3*(u<.46?1:0)
-      return {view:'front',y:hop,eyes:'happy',ant:-hop*.4,beep:true,feet:[[-4.1,-hop*.8],[4.1,-hop*.8]],
+      const u=span(t,.7,.94), hop=u<.46?-sin(PI*u/.46)*3:wave(u,1.5)*.4
+      return {view:'front',y:hop,eyes:'happy',ant:-hop*.4,beep:true,feet:[[-4.1,max(0,-hop*.8-.4)],[4.1,max(0,-hop*.8-.4)]],
         hands:[[-9.6,-8+hop],[9,-24+hop+key(u,[0,8],[.3,0])]],tools:[null,drive(1.3)],
         over:[()=>{ for (let i=0;i<4;i++) { const a=i*PI/2+.4, d=7+u*4; if (u<.7) fill(9+cos(a)*d,-28+hop+sin(a)*d*.8,1.3,1.3,S.gold[4]) } }]}
     }
@@ -359,7 +359,7 @@ export const actions={
     const lean=key(t,[0,.6],[.4,-1.6],[.5,-1.9],[.58,2.6,'in'],[.68,2.4],[.85,.6]), hit=during(t,.56,.7)
     return {view:'side',x:lean,y:key(t,[0,0],[.45,-1.1],[.56,.8,'in'],[.7,.4],[.85,0]),sq:key(t,[.5,0],[.58,1.5,'in'],[.72,0]),
       hx:lean*.25,hy:key(t,[.5,-.4],[.6,1.1,'in'],[.75,0]),ant:key(t,[0,0],[.45,1.8],[.6,-2.8,'in'],[.72,1.8],[.84,-.9],[1,0]),
-      raised:during(t,.24,.55),eyes:hit?'blink':'focus',look:[.6,.5],feet:[[-4.6,0],[3.8,key(t,[.3,0],[.45,1.8],[.56,0,'in'])]],
+      raised:during(t,.19,.55),eyes:hit?'blink':'focus',look:[.6,.5],feet:[[-4.6,0],[3.8,key(t,[.3,0],[.45,1.8],[.56,0,'in'])]],
       hands:[[7,-9.4+key(t,[.5,0],[.58,.8],[.8,0])],[X,Y]],bend:t>.2&&t<.55?-1:1,
       tools:[(x,y)=>{ // the glowing work, held in place
         limb(x,y,x+6.4,y+1,.7,S.steel)
@@ -368,6 +368,11 @@ export const actions={
         fill(12.4,-8.6,7,1.7,S.gold[t>.56&&t<.8?5:3]); fill(13.4,-8.6,4,.8,'#ffffff')
         glow(16,-8,hit?20:9,'#ff9d32',hit?1:.55)
         if (during(t,.56,.64)) for (const [dx,dy] of [[0,-5],[-5,-3.4],[5,-3.4],[-7,0],[7,0]]) line(S.gold[5],[16+dx*.5,-9+dy*.5],[16+dx,-9+dy])
+        if (during(t,.55,.63)) for (const [d,k] of [[21,S.white[4]],[19.8,S.blue[4]],[18.6,S.blue[3]]]) { // the streak of the blow
+          const p=[]
+          for (let i=0;i<=12;i++) { const q=-1.5+i*.12; p.push([cos(q)*d,-12+sin(q)*d*1.15]) }
+          line(k,...p.slice(d>20?0:d>19?3:6))
+        }
         sparks(16,-9,span(t,.57,1.05))
       }]}
   }},
@@ -394,7 +399,7 @@ export const actions={
     if (during(t,.52,.55)||during(t,.93,.96)) return {view:'side',hands:[[6,-11],[6,-12]]}
     const u=span(t,.55,.93), talk=wave(t,9)*.5
     return {view:'front',hy:max(0,talk)*.7,ant:talk*.8,beep:true,eyes:u>.8?'happy':blinkAt(t,.66,.8)?'blink':'open',look:[key(u,[0,0],[.2,.8],[.5,.8],[.6,-.4],[.8,0]),-.2],
-      hands:[[key(u,[0,-9],[.15,-10.6],[.5,-12],[.75,-10]),-13+wave(t,7)*2.2],[11.4,-24.5]],
+      hands:[[key(u,[0,-9],[.15,-10.6],[.5,-12],[.75,-10]),-13+wave(t,7)*2.2],[14,-23.4+talk*.3]],
       over:[()=>{
         for (let i=0;i<3;i++) { // rings leave the antenna
           const v=(t*7+i/3)%1, r=3+v*9

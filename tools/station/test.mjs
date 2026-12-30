@@ -2,12 +2,104 @@
 import assert from 'node:assert/strict'
 import {rooms,fixtures,route,walkable,vacancy,machines} from '../../public/station-map.js'
 import {Station,Replay,needsUser,shouldAlert,chatAdvice,forecast,resetTime,iconState,
-  quietAt,alertsFor,awaySummary,walkCrew} from '../../public/station-state.js'
+  quietAt,alertsFor,awaySummary,walkCrew,modelRank,agentRank,actionFor} from '../../public/station-state.js'
+import {trims,actions,FPS} from '../../public/station-sprites.js'
 import {ChatActivity} from '../../public/chat-size.js'
 import {demo} from '../../public/station-demo.js'
 import {fuel,frameMeter} from '../../public/station-light.js'
 
 let samples=0
+{
+  const w=new Station(), session=s=>({k:'session',s,t:1,model:'Sonnet'})
+  for (let s=1;s<=9;s++) w.ingest(session(s))
+  assert.deepEqual([...w.sessions.values()].map(s=>s.number),[1,2,3,4,5,6,7,8,9])
+  assert.deepEqual([...w.sessions.values()].map(s=>s.trim),[...trims,trims[0]])
+  w.ingest({k:'agent',s:3,ag:'peer',t:2,r:1})
+  const helper=[...w.crew.values()].at(-1)
+  assert.equal(helper.session,w.sessions.get(3))
+  assert.equal(agentRank(helper),2)
+  w.ingest({k:'agent',s:3,ag:'peer',model:'haiku',t:3})
+  assert.equal(agentRank(helper),1)
+  w.ingest({k:'gone',s:2,t:4})
+  w.ingest(session(10))
+  assert.equal(w.sessions.get(10).number,2)
+  const batch=[11,3,1,9].map(session)
+  w.ingest({k:'batch',events:batch})
+  const identities=world=>[...world.sessions.values()].map(s=>[s.number,s.trim])
+  assert.deepEqual(identities(w),[[2,trims[1]],[3,trims[2]],[1,trims[0]],[9,trims[0]]])
+  w.ingest(session(12))
+  assert.equal(w.sessions.get(12).number,4)
+  const events=batch.map((e,i)=>({...e,at:i+1}))
+  const replay=new Replay({events,start:0,end:4},w.sessions)
+  for (const time of [4,1,4]) {
+    replay.seek(time)
+    assert.deepEqual(identities(replay.station),identities(w).slice(0,time))
+  }
+  w.ingest({k:'batch',events:[]})
+  w.ingest(session(13))
+  assert.equal(w.sessions.get(13).number,1)
+}
+{
+  for (const [rank,models] of [
+    [3,['FABLE','claude-Opus-5-5','gpt-6.3-astra','GPT Astra','o3-pro']],
+    [2,['Sonnet','GPT-6.2-SOL','gpt sol']],
+    [1,['HAIKU','gpt-6-luna','gpt-mini','nano']],
+    [0,[undefined,null,'','GPT','professional','proton','minify','opus2','gpt-solar','gpt-astral']]
+  ]) for (const model of models) assert.equal(modelRank(model),rank,model)
+  const w=new Station()
+  w.ingest({k:'agent',ag:'peer',s:'work',t:0,r:1})
+  const [main,peer]=w.crew.values()
+  assert.equal(actionFor(main),'think')
+  assert.equal(actionFor(peer),'think')
+  for (const [a,width,height] of [[main,12,34],[peer,9,26]]) {
+    assert.equal(w.hit(a.x+width,a.y-height),a)
+    assert.notEqual(w.hit(a.x+width+1,a.y-height),a)
+    assert.notEqual(w.hit(a.x,a.y-height-1),a)
+  }
+  for (const [cat,action] of Object.entries({read:'read',search:'search',edit:'forge',shell:'repair',web:'call',other:'call',agent:'signal'})) {
+    w.ingest({k:'tool',cat,s:'work',id:cat,t:1,r:1})
+    assert.equal(actionFor(main),action)
+  }
+  for (const [event,action] of [[{k:'ask'},'ask'],[{k:'end'},'wait'],[{k:'end',finished:true},'rest']]) {
+    w.ingest({...event,s:'work',t:2})
+    assert.equal(actionFor(main),'run')
+    w.tick(3,3002)
+    assert.equal(actionFor(main),action)
+  }
+}
+{
+  const run=(cmd,result={},replay=false)=>{
+    const w=new Station(replay), fields={s:'work',ag:'runner',id:1}
+    w.ingest({...fields,k:'tool',cat:'shell',cmd,t:0,r:1},0)
+    w.ingest({...fields,k:'result',t:1,...result},1)
+    const [main,helper]=w.crew.values()
+    assert.equal(actionFor(main),'think')
+    if (helper.path.length) assert.equal(actionFor(helper),'run')
+    w.tick(3,3001)
+    return {w,helper}
+  }
+  for (const cmd of ['npm test','node tools/station/test.mjs','git -C src commit -m "done"']) {
+    const {w,helper}=run(cmd)
+    assert.equal(actionFor(helper),'cheer')
+    w.tick((2*actions.cheer.frames-1)/FPS,6251)
+    assert.equal(actionFor(helper),'cheer')
+    w.tick(1/FPS,6335)
+    assert.equal(actionFor(helper),'think')
+  }
+  for (const args of [['npm test',{err:true}],['npm test',{pending:true}],['npm test',{r:1}],
+    ['git commit',{},true],['git commit --dry-run'],['git merge main'],['tsc --noEmit'],['npm test || true'],['echo "npm test"']])
+    assert.notEqual(actionFor(run(...args).helper),'cheer')
+  const w=new Station()
+  for (const s of ['a','b']) {
+    w.ingest({k:'bg',s,id:1,t:0,cmd:'npm test'},0)
+    w.ingest({k:'bgdone',s,id:1,status:'completed',t:1},1)
+  }
+  assert.deepEqual([...w.crew.values()].map(actionFor),['cheer','cheer'],'pulse cooldown is not shared by the crew')
+}
+for (const [i,motor] of machines.entries())
+  assert.deepEqual(rooms.engine.spots[i],{x:motor.x-16,y:motor.y+4,dir:'right'})
+for (const spot of rooms.forge.spots)
+  assert.ok(fixtures.some(f=>f.type==='anvil' && f.y+16===spot.y && Math.abs(f.x-spot.x)<=20))
 {
   const m=60000, now=Date.UTC(2026,11,30,12), reset=now+120*m
   const point=(age,used,resets=reset)=>({t:now-age*m,used,resets})

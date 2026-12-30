@@ -2,6 +2,31 @@ import { rooms, links, route, vacancy, machines } from './station-map.js'
 import { ChatActivity, chatAdvice } from './chat-size.js'
 export { chatAdvice }
 
+// Keep state independent of the renderer. The sprite palette order is checked in test.mjs.
+const trims=['gold','violet','lime','white','pink','coal','green','red']
+export function modelRank(model) {
+  if (/\b(?:haiku|luna|mini|nano)\b/i.test(model)) return 1
+  if (/\b(?:fable|opus|pro|gpt\b.*\bastra)\b/i.test(model)) return 3
+  if (/\b(?:sonnet|gpt\b.*\bsol)\b/i.test(model)) return 2
+  return 0
+}
+export const agentRank=a=>modelRank(a.model || a.session.model)
+export function actionFor(a) {
+  if (a.path.length) return 'run'
+  if (a.ask) return 'ask'
+  if (a.cheer!=null) return 'cheer'
+  if (a.finished) return 'rest'
+  if (a.waiting) return 'wait'
+  switch (a.room.id) {
+    case 'archive': return a.cat==='search'?'search':'read'
+    case 'forge': return 'forge'
+    case 'engine': return 'repair'
+    case 'comms': return 'call'
+    case 'hangar': return a.cat==='agent'?'signal':'think'
+    default: return 'think'
+  }
+}
+
 const jobs = {
   read: ['archive','Reading','#67c7ff'], search: ['archive','Searching','#bb96ff'],
   edit: ['forge','Editing','#ff924e'], shell: ['engine','Running','#ffe476'],
@@ -124,18 +149,30 @@ function isCheck(cmd) {
   return (cmd || '').replace(/"(?:\\.|[^"\\])*"|'[^']*'/g,'_').split(/&&|[;|]/).some(part=>
     checkCommands.some(pattern=>pattern.test(part.trim())))
 }
+// Two 20-frame loops at 12 fps. Count only time on the ground after the walk back.
+const cheerSeconds=2*20/12
+const testRuns=[
+  /^(?:npm|pnpm|yarn|bun|cargo|go|dotnet|mvn|gradlew|make) (?:run )?test(?: |$)/i,
+  /^node (?:-\S+ )*(?:--test|(?:\S*[\\/])?test\.[cm]?js)(?: |$)/i,
+  /^(?:(?:npx|python3? -m|pnpm exec) )?(?:vitest|jest|playwright test|pytest|unittest)(?: |$)/i
+]
 // A successful shell result only vouches for the final command and its && prerequisites.
 function celebrate(world,agent,command,now) {
   const tail=command.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g,'_').split(/\|\||[;|]/).at(-1)
   for (const part of tail.split('&&')) {
     const cmd=stripSetup(part)
-    if (/^git (?:-C \S+ )?(?:commit|merge)(?: |$)/i.test(cmd) &&
-        !/ --(?:dry-run|abort|quit|help)(?: |$)/.test(cmd)) {
+    const git=/^git (?:-C \S+ )?(commit|merge)(?: |$)/i.exec(cmd)
+    const test=testRuns.some(pattern=>pattern.test(cmd))
+    if (git && !/ --(?:dry-run|abort|quit|help)(?: |$)/.test(cmd)) {
       world.remember('Committed',agent,now)
-      if (now-world.launch>=5000) world.launch=now
+      if (now-world.launch>=5000) {
+        world.launch=now
+        world.launchTone=agent.session.tool
+      }
+      if (!world.replay && git[1].toLowerCase()==='commit') agent.cheer=0
     }
-    if (/^(?:npm (?:run )?test|cargo test|node (?:-\S+ )*--test|(?:(?:npx|python3? -m|pnpm exec) )?(?:vitest|jest|playwright test|pytest|tsc))(?: |$)/i.test(cmd) &&
-        now-world.passed>=5000) world.passed=now
+    if ((test || /^(?:(?:npx|pnpm exec) )?tsc(?: |$)/i.test(cmd)) && now-world.passed>=5000) world.passed=now
+    if (test && !world.replay) agent.cheer=0
   }
 }
 export const elapsed = ms => {
@@ -146,14 +183,15 @@ export const elapsed = ms => {
 export class Replay {
   lastLaunch = -Infinity
   speed = 0
-  constructor({start,end,events}) {
+  constructor({start,end,events},sessions=new Map()) {
     Object.assign(this,{start,end,events})
+    this.preferred=new Map([...sessions].map(([s,v])=>[s,v.number]))
     this.seek(start)
   }
   seek(time) {
     // Forward continues from here. Only going back replays from the start.
     if (!(time>=this.time)) {
-      this.station=new Station(true)
+      this.station=new Station(true,this.preferred)
       this.index=0
     }
     this.time=time
@@ -165,10 +203,10 @@ export class Replay {
     const before=this.time
     this.time=Math.min(this.end,before+ms*this.speed)
     while (this.events[this.index]?.at<=this.time) {
-      const e=this.events[this.index++], launch=this.station.launch
+      const e=this.events[this.index++], {launch,launchTone}=this.station
       this.station.ingest(e,e.at)
       if (launch!==this.station.launch) {
-        if (wallTime-this.lastLaunch<5000) this.station.launch=launch
+        if (wallTime-this.lastLaunch<5000) Object.assign(this.station,{launch,launchTone})
         else this.lastLaunch=wallTime
       }
     }
@@ -178,7 +216,22 @@ export class Replay {
 }
 
 export class Station {
-  constructor(replay=false) { this.replay=replay }
+  constructor(replay=false,preferred=new Map()) {
+    this.replay=replay
+    this.preferred=preferred
+  }
+  numbers=new Map()
+  numberFor(s) {
+    if (this.numbers.has(s)) return this.numbers.get(s)
+    const used=new Set(this.numbers.values())
+    let number=this.preferred.get(s)
+    if (!number || used.has(number)) {
+      number=1
+      while (used.has(number)) number++
+    }
+    this.numbers.set(s,number)
+    return number
+  }
   log=[]
   remember(title,a,at,processId) {
     if (this.replay) return
@@ -347,7 +400,7 @@ export class Station {
     for (const a of this.crew.values()) {
       if (a.flight || (top && top.y>a.y)) continue
       const main = a.ag==null
-      if (Math.abs(x-a.x)<=(main?12:9) && y>=a.y-(main?32:25) && y<=a.y+2) top=a
+      if (Math.abs(x-a.x)<=(main?12:9) && y>=a.y-(main?34:26) && y<=a.y+2) top=a
     }
     return top || this.machines.find(p=>Math.abs(x-p.motor.x)<16 && Math.abs(y-p.motor.y+4)<16)
   }
@@ -375,6 +428,7 @@ export class Station {
     }
     const target = vacancy(room, taken, preferred)
     Object.assign(a, { room, task, cmd:e.cmd, since: e.t, target, job:e.k==='tool'?e.id:null, waiting: e.k === 'end', ask: e.k === 'ask' })
+    a.cat = e.k==='tool' ? e.cat : null
     a.finished = a.waiting && !!e.finished
     if (e.r || a.x == null) {
       Object.assign(a, target, { path: [] })
@@ -404,7 +458,14 @@ export class Station {
       // A reconnect replaces the entire snapshot, including jobs gone while offline.
       const prior = this.failures
       for (const [id,t] of this.seen) if (now-t>recent) this.seen.delete(id)
-      Object.assign(this,new Station(this.replay),{seen:this.seen,revision:this.revision+1,launch:this.launch,passed:this.passed,
+      // Reserve surviving identities before a new arrival can take one earlier in the batch.
+      const present=new Set()
+      for (const event of e.events) {
+        if (event.k==='gone') present.delete(event.s)
+        else if (kinds.has(event.k) && event.k!=='limits') present.add(event.s)
+      }
+      const numbers=new Map([...this.numbers].filter(([s])=>present.has(s)))
+      Object.assign(this,new Station(this.replay,this.preferred),{numbers,seen:this.seen,revision:this.revision+1,launch:this.launch,passed:this.passed,
         log:this.log,limitHistory:this.limitHistory})
       for (const event of e.events) this.ingest({...event,r:1},now)
       // History may have rolled past an unacknowledged failure while offline.
@@ -424,6 +485,7 @@ export class Station {
     if (e.k === 'limits') return this.readLimits(e,now)
     if (e.k === 'gone') {
       this.sessions.delete(s)
+      this.numbers.delete(s)
       for (const [id,a] of this.crew) if (a.session.s === s) this.crew.delete(id)
       for (const [id,p] of this.processes) if (p.s === s) this.processes.delete(id)
       this.assignMachines()
@@ -432,7 +494,8 @@ export class Station {
     if (!this.sessions.has(s)) {
       const taken = [...this.sessions.values()].map(v => v.pad)
       const pad = vacancy(rooms.core, taken.concat([...this.crew.values()].map(a=>a.target)))
-      this.sessions.set(s,{ s, pad, project: s, tool: 'claude', edits:new Map(), unsettled:new Map(), settled:new Map(), successes: new Map(), activity:new ChatActivity() })
+      const number=this.numberFor(s), trim=trims[(number-1)%trims.length]
+      this.sessions.set(s,{ s, pad, number, trim, project: s, tool: 'claude', edits:new Map(), unsettled:new Map(), settled:new Map(), successes: new Map(), activity:new ChatActivity() })
       this.member(s,null,e)
     }
     const session = this.sessions.get(s)
@@ -584,6 +647,10 @@ export class Station {
         a.flight = Math.max(0,a.flight-dt)
         if (a.leaving && !a.flight) { this.crew.delete(a.id); this.revision++ }
         continue
+      }
+      if (a.cheer!=null && !a.path.length) {
+        a.cheer+=dt
+        if (a.cheer>=cheerSeconds) a.cheer=null
       }
       let budget = a.speed * dt
       while (budget > 0 && a.path.length) {
