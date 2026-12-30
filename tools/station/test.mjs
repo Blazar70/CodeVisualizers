@@ -2,12 +2,125 @@
 import assert from 'node:assert/strict'
 import {rooms,fixtures,route,walkable,vacancy,machines} from '../../public/station-map.js'
 import {Station,Replay,needsUser,shouldAlert,chatAdvice,forecast,resetTime,iconState,
-  quietAt,alertsFor,awaySummary,walkCrew} from '../../public/station-state.js'
+  quietAt,alertsFor,awaySummary,walkCrew,chatLabel,gitLine,nextStop} from '../../public/station-state.js'
+import {privateNames} from '../../public/station-private.js'
 import {ChatActivity} from '../../public/chat-size.js'
 import {demo} from '../../public/station-demo.js'
 import {fuel,frameMeter} from '../../public/station-light.js'
 
 let samples=0
+{
+  const w=new Station(), a={k:'session',s:'a',project:'app',projectId:'one',chat:'chat',t:1}
+  const b={...a,s:'b',chat:'project'}, c={...a,s:'c',projectId:'two',chat:undefined}
+  const git={k:'git',project:'one',branch:'main',files:3,ahead:2,t:5}
+  w.ingest({k:'batch',events:[git,a,b,c,{k:'agent',s:'a',ag:'helper',t:2}]})
+  assert.equal(w.sessions.size,3)
+  const helper=w.orderedCrew()[1]
+  assert.equal(chatLabel(helper.session,w),'Open chat in VS Code')
+  assert.equal(chatLabel(b,w),'Open project in VS Code')
+  assert.equal(chatLabel(c,w),'')
+  assert.equal(gitLine(w.view('one').git.get('one')),'main · 3 unsaved · 2 to push')
+  assert.equal(gitLine(git,true),'main · 3 changed or new files not committed · 2 commits to push')
+  assert.equal(gitLine({...git,files:0,ahead:0}),'main · all saved')
+  assert.equal(gitLine({...git,files:0}),'main · 2 to push')
+  assert.equal(gitLine({...git,ahead:0}),'main · 3 unsaved')
+  assert.equal(gitLine({...git,ahead:null}),'main · 3 unsaved · not on a remote')
+  assert.equal(w.view('two').git.size,0)
+  w.ingest({k:'batch',events:[a,b,c,{...git,t:4,files:99}]})
+  assert.equal(w.git.get('one').files,3)
+  w.ingest({k:'gone',s:'a'})
+  assert.equal(chatLabel(helper.session,w),'')
+  assert.equal(w.git.size,1)
+  w.ingest({...git,branch:null})
+  assert.equal(gitLine(w.git.get('one')),'')
+  w.ingest(git)
+  w.ingest({k:'gone',s:'b'})
+  assert.equal(w.git.size,0)
+  const r=new Replay({start:0,end:5,events:[{...git,at:0},{...a,at:1},{k:'gone',s:'a',at:4}]})
+  r.seek(5)
+  assert.equal(r.station.git.size,0)
+  r.seek(1)
+  assert.equal(r.station.git.get('one').files,3)
+}
+{
+  const w=new Station()
+  let stop=nextStop(w,0,0)
+  assert.equal(stop.room,undefined)
+  for (const [i,cat] of ['edit','read','shell','read'].entries()) {
+    w.ingest({k:'tool',s:String(i),cat,id:i,t:10,r:1})
+  }
+  assert.equal(nextStop(w,10,11999,stop),stop)
+  for (const [i,room] of [rooms.archive,rooms.forge,rooms.engine,undefined].entries()) {
+    stop=nextStop(w,10,(i+1)*12000,stop)
+    assert.equal(stop.room,room)
+  }
+  w.ingest({k:'ask',s:'0',t:11})
+  const held=nextStop(w,11,48001,stop)
+  assert.equal(held.room,rooms.lounge)
+  assert.ok(held.urgent)
+  assert.equal(nextStop(w,11,90000,held),held)
+  assert.equal(nextStop(w.view('1'),11,48001,stop),stop)
+  w.ingest({k:'think',s:'0',t:12})
+  assert.equal(nextStop(w,12,90001,held).room,undefined)
+  w.ingest({k:'end',s:'1',t:13})
+  assert.ok(nextStop(w,13,90002,stop).urgent)
+  w.ingest({k:'end',s:'1',t:14,finished:true})
+  assert.ok(!nextStop(w,14,90003,stop).urgent)
+  assert.equal(nextStop(new Station(),14,90004,held).room,undefined)
+}
+{
+  const names=privateNames(), w=new Station(), events=[]
+  let now=1000000
+  const next=demo('busy','42',e=>events.push({...e,at:now}),now)
+  for (let i=0;i<12;i++) { now+=3200; next() }
+  const secret='UnlistedSecret', s=secret+'Session', ag=secret+'Agent', id=secret+'Call'
+  const fields={s,ag,id,project:secret+'Project',projectId:secret+'Id',title:secret+'Title',
+    label:secret+'Label',text:secret+'Text',cmd:secret+'Command',name:secret+'Name',model:secret+'Model',
+    tool:secret+'Tool',chat:secret+'Chat',file:secret+'File',fileId:secret+'FileId',branch:secret+'Branch',
+    status:secret+'Status',cat:secret+'Category',who:secret+'Provider',unknown:{more:secret},
+    lines:[{c:secret+'Mark',x:secret+'Code',extra:secret}],five:{used:35,resets:secret,extra:secret}}
+  const types='session agent prompt say think tool code result bg bgdone end ask usage cost context git limits agentdone gone future'
+  for (const k of types.split(' ')) {
+    const e={...fields,k,t:++now,at:now}
+    if (k==='git') e.project=fields.projectId
+    if (k==='agentdone' || k==='gone') e.s+=k
+    events.push(e)
+  }
+  events.push({k:'limits',who:'claude',t:++now,at:now,five:fields.five})
+  events.push({k:'batch',events:[...events[0].events,{...fields,k:'session',t:now}],extra:secret,at:++now})
+  // Inspect map keys, sets, retained failures, hidden edits and cyclic references too.
+  function inspect(value,seen=new Set()) {
+    if (typeof value==='string') assert.doesNotMatch(value,/UnlistedSecret|star-chart|orbital-ui|telemetry|src\/|const phi|npm test|Approve the test run/)
+    if (!value || typeof value!=='object' || seen.has(value)) return
+    seen.add(value)
+    for (const item of value instanceof Map || value instanceof Set ? value : Object.entries(value)) {
+      if (Array.isArray(item)) { inspect(item[0],seen); inspect(item[1],seen) }
+      else inspect(item,seen)
+    }
+  }
+  for (const e of events) {
+    const outcome=w.ingest(e,e.at), safe=names.view(w)
+    inspect(safe)
+    if (outcome) inspect(safe.alerts(e,outcome,{failure:true,long:true,low:true},e.at))
+    assert.equal(safe.crew.size,w.crew.size)
+    assert.equal(safe.processes.size,w.processes.size)
+    assert.equal(safe.failures.length,w.failures.length)
+  }
+  const safe=names.view(w), a=safe.sessions.get(names.alias('a'))
+  assert.equal(a.tool,'claude')
+  assert.equal(a.model,'Opus')
+  assert.equal(a.out,6842)
+  assert.equal(safe.view(a.projectId).git.get(a.projectId).files,3)
+  assert.equal(safe.orderedCrew().find(h=>h.label==='Indexer').session,a)
+  assert.equal(names.original(a.projectId),'star-chart')
+  const replay=new Replay({start:events[0].at,end:now,events})
+  for (const at of [now,events[0].at,now-1]) {
+    replay.seek(at)
+    const copy=names.view(replay.station)
+    inspect(copy)
+    assert.equal(copy.sessions.get(a.s).project,a.project)
+  }
+}
 {
   const m=60000, now=Date.UTC(2026,11,30,12), reset=now+120*m
   const point=(age,used,resets=reset)=>({t:now-age*m,used,resets})

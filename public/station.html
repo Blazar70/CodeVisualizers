@@ -25,6 +25,7 @@ h1 svg {width:32px;height:32px;color:var(--green);filter:drop-shadow(0 0 6px #55
 .tools {margin-left:auto;gap:4px}
 .tools button,.expand,.close {display:flex;align-items:center;justify-content:center;gap:7px;min-width:32px;height:32px;padding:0 8px;border:1px solid var(--line);border-radius:4px}
 .tools button {color:#c9e8da}
+#privateMark {font-size:11px;color:#ffcd81;white-space:nowrap}
 #settings {inset:50px 12px auto auto;margin:0;padding:14px;background:#0a171a;color:var(--green);border:1px solid #446e5d;border-radius:4px;box-shadow:0 8px 22px #0009;max-width:calc(100vw - 24px);max-height:calc(100dvh - 64px);overflow:auto}
 #settings [role=group] button:not([role=switch]) {margin:9px 6px 6px 0;border:1px solid #446e5d;border-radius:4px;padding:6px 10px;color:var(--text)}
 #settings button[aria-pressed=true] {background:var(--green);color:var(--ink)}
@@ -102,12 +103,16 @@ section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!im
 .row {width:100%;gap:10px;min-height:33px;padding:6px 13px;text-align:left;border-bottom:1px solid #1c2f30}
 .row .dot {margin:0 3px}
 #agents .row {padding-block:4px;position:relative}
+#agents .row.repo {line-height:13px;padding-block:2px}
+#agents .git {height:13px;color:var(--soft);font-size:11px}
+@media(min-height:880px) and (min-width:900px) {#agents.open {min-height:274px}}
 #agents .groupStart {box-shadow:inset 0 1px #42645d;background-color:#102525}
 #agents .groupStart:hover,#agents .groupStart[aria-pressed=true] {background-color:#1d3b36}
 #agents .nested {padding-left:30px}
 #agents .nested .dot {width:5px;height:5px}
 #agents .row time {position:absolute;top:4px;right:13px}
-#agents .data > span {padding-right:60px}
+#agents .repo time {top:2px}
+#agents .data > span:first-child {padding-right:60px}
 .data {min-width:0;flex:1}
 .data span,.file .name,.foot span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .data .sub,.muted,time {color:var(--soft);font-size:12px}
@@ -148,6 +153,8 @@ section:not(.open) .content,section:not(.open) .expand,[hidden] {display:none!im
 #details h3 {margin-top:10px}
 .step {display:flex;justify-content:space-between;gap:8px}
 .helper {border:1px solid var(--line);padding:3px 6px;margin:3px 4px 0 0;border-radius:4px}
+#openChat {margin:10px 12px 0;color:var(--green);padding:5px 9px;border:1px solid #446e5d;border-radius:4px}
+#openChat:disabled,.file button:disabled {color:var(--soft);cursor:default;text-decoration:none}
 .row time {flex:none}
 .row .hot,.bad {color:#ffa18a}
 .row .good {color:var(--green)}
@@ -198,9 +205,23 @@ dialog::backdrop {background:#02080cc9}
 dialog .heading {padding-left:14px;justify-content:space-between}
 dialog pre {font-size:16px}
 dialog .content {max-height:calc(86vh - 42px)}
+#broadcast {display:none}
+.big header,.big aside,.big #activity,.big main > :not(#world,#broadcast) {display:none!important}
+.big main {inset:0}
+.big #world {cursor:default}
+.big.idle,.big.idle * {cursor:none!important}
+.big #broadcast {display:flex;position:absolute;inset:auto 2vw 3vh;gap:12px;align-items:end;justify-content:space-between;pointer-events:none;
+  font-size:clamp(17px,1.55vw,34px);font-variant-numeric:tabular-nums}
+#readout,#attention {background:#071516f5;border:1px solid #52796b;box-shadow:0 6px 22px #02080980;padding:.5em .8em;border-radius:6px}
+#readout {white-space:pre;line-height:1.35;color:#c9e8da}
+#readout time {color:var(--green);font-size:1.45em}
+#attention {color:#ffda84;border-color:#bc8b49;font-size:1.35em;overflow-wrap:anywhere}
+@media(max-width:900px) {.big #broadcast {flex-direction:column-reverse;align-items:start;gap:5px}}
+@media(min-width:761px) and (max-width:1260px) {h1 span {display:none}}
+@media(max-width:1190px) {.counts {display:none}}
+@media(max-width:960px) {.tools span:not(#zoom),#zoom {display:none}}
 @media(max-width:1080px) {
   :root {--rail:300px}
-  .counts {display:none}
 }
 @media(max-width:899px) {
   #card,#away {inset:auto 0 0;width:auto;max-height:45%;border-radius:9px 9px 0 0}
@@ -232,7 +253,7 @@ dialog .content {max-height:calc(86vh - 42px)}
   main {top:70px}
   #totals {position:absolute;bottom:5px;left:10px;font-size:11px}
   #totals span {display:inline;margin-right:12px}
-  .tools span:not(#zoom),#zoom {display:none}
+  #privateMark {position:absolute;bottom:5px;right:10px}
   .tools {gap:3px}
   .tools button {min-width:29px;padding:0 5px}
   .tab svg {display:none}
@@ -249,6 +270,7 @@ dialog .content {max-height:calc(86vh - 42px)}
 <header>
   <h1><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 10 12 5h9l6 6v10l-6 6H11l-5-5V11Z"/><path d="m5 15-3 5v3l5 1 19-9 4-5-1-2-5 1M12 13l4 8 5-10" stroke-width="2.3"/></svg><span>Vesper Station</span></h1>
   <div role="status" class="mode" id="signal">Connecting</div>
+  <span id="privateMark" hidden>Names hidden</span>
   <div id="totals"><span id="tokens"></span><span id="cost"></span></div>
   <div class="tools">
     <button id="rewind" aria-label="Rewind" aria-expanded="false" aria-controls="timeline" title="Rewind"><svg viewBox="0 0 20 20"><path d="M3 3v5h5M3 8a7 7 0 1 1 1 7M10 6v5l3 2"/></svg></button>
@@ -257,11 +279,13 @@ dialog .content {max-height:calc(86vh - 42px)}
     <button id="plus" aria-label="Zoom in" title="Zoom in (+)"><svg viewBox="0 0 20 20"><path d="M3 10h14M10 3v14"/></svg></button>
     <button id="fit" aria-label="Whole station" title="Whole station (0)"><svg viewBox="0 0 20 20"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg><span>Fit</span></button>
     <button id="follow" aria-label="Follow busiest agent" aria-pressed="false" title="Follow busiest agent (F) · Stop (Esc)"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="6"/><path d="M10 1v5m0 8v5M1 10h5m8 0h5"/></svg><span>Follow</span></button>
+    <button id="big" aria-label="Big screen" aria-keyshortcuts="B" title="Big screen (B)"><svg viewBox="0 0 20 20"><path d="M2 3h16v11H2zM10 14v4m-5 0h10"/></svg></button>
     <button popovertarget="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 20 20"><path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg></button>
   </div>
   <div class="counts"><span><b id="crewCount">0</b> agents</span><span><b id="jobCount">0</b> processes</span></div>
 </header>
 <div id="settings" popover>
+  <button role="switch" aria-checked="false" id="private">Hide names</button>
   <button role="switch" aria-checked="false" id="alerts">Desktop alerts</button>
   <button role="switch" aria-checked="false" id="chime">Chime</button>
   <div id="when" role="group" aria-labelledby="whenTitle">
@@ -290,6 +314,10 @@ dialog .content {max-height:calc(86vh - 42px)}
 <main>
   <canvas id="world" tabindex="0" role="application" aria-label="Station map. Right or Down for next agent, Left or Up for previous. Enter to follow, Escape to clear. Drag to pan, wheel or plus and minus to zoom, 0 to fit, F to follow."></canvas>
   <div id="announcement" role="status" aria-live="polite"></div>
+  <div id="broadcast">
+    <div id="readout"><time id="bigTime"></time><div id="bigStats"></div></div>
+    <strong id="attention" role="status" hidden></strong>
+  </div>
   <button id="filter" popovertarget="projects">All projects ▾</button>
   <div id="projects" popover></div>
   <div id="timeline" hidden>
@@ -309,6 +337,7 @@ dialog .content {max-height:calc(86vh - 42px)}
   </div>
   <div id="card" hidden role="region" aria-label="Agent details">
     <div class="heading"><strong id="agentName"></strong><button class="close" id="closeCard" aria-label="Close agent card">×</button></div>
+    <button id="openChat" hidden></button>
     <div id="details"></div>
   </div>
 </main>

@@ -10,7 +10,9 @@ export function demo(mode, seed, send, now = Date.now()) {
   for (const [s,tool,project,out,usd] of [
     ['a','claude','star-chart',6842,0.83], ['b','codex','orbital-ui',9316], ['c','claude','telemetry',4279,0.54]
   ]) {
-    add('session',s,{tool,project,title:'Build '+project,model:tool === 'claude' ? 'Opus' : 'GPT'},240)
+    add('session',s,{tool,project,chat:s==='c'?'project':'chat',title:'Build '+project,model:tool === 'claude' ? 'Opus' : 'GPT'},240)
+    const [branch,files,ahead]={a:['main',3,2],b:['orbit',0,0],c:['sensors',3,null]}[s]
+    add('git',s,{project,branch,files,ahead})
     add('usage',s,{out})
     if (usd!=null) add('cost',s,{usd})
     people.push({s,ag:null})
@@ -65,7 +67,10 @@ export function demo(mode, seed, send, now = Date.now()) {
       case 5: emit('agentdone',people[5],{status:'completed'}); break
       case 6: emit('tool',people[4],{id:'test',cat:'shell',cmd:'npm test'}); break
       case 7: emit('agent',people[5],{label:'Research'}); break
-      case 8: emit('prompt',people[0],{text:'Continue'}); break
+      case 8:
+        emit('prompt',people[0],{text:'Continue'})
+        if (n===8) emit('think',people[2])
+        break
       case 9: emit('tool',people[5],{id:n,cat:'web',label:'API docs'}); break
       case 10: emit('tool',people[1],{id:n,cat:'edit',file:'src/orbit.ts'}); emit('code',people[1],diff(people[1],n)); break
       case 11: emit('tool',people[3],{id:n,cat:'agent',label:'Catalog scan'}); break
