@@ -364,6 +364,28 @@ test('a chat left empty by /clear appears only after its first message', async t
   assert.equal(e.text, 'Hello');
 });
 
+test('/clear removes the old chat at once, and it returns only when reopened', async t => {
+  const { claude, start, connect } = await fixture(t);
+  const old = path.join(claude, 'old.jsonl');
+  const talk = text => line({ type: 'user', origin: { kind: 'human' }, message: { content: text } });
+  fs.writeFileSync(old, talk('First') + assistant([{ type: 'text', text: 'Done.' }]));
+  await start();
+  const { events, next } = await connect();
+  assert.deepEqual(events.filter(e => e.k === 'session').map(e => e.s), ['old']);
+  fs.writeFileSync(path.join(claude, 'new.jsonl'),
+    JSON.stringify({ type: 'derived-from', v: 1, sessionId: 'new', sessions: [{ type: 'claude_code_session', id: 'old', via: 'clear' }] }) + '\n' +
+    line({ type: 'user', message: { content: '<command-name>/clear</command-name>' } }));
+  fs.appendFileSync(old, JSON.stringify({ type: 'cost-state' }) + '\n');
+  let e;
+  do e = await next(); while (e.k !== 'gone');
+  assert.equal(e.s, 'old');
+  fs.appendFileSync(old, talk('Back again'));
+  const later = new Date(Date.now() + 20_000);
+  fs.utimesSync(old, later, later);
+  do e = await next(); while (e.k !== 'session');
+  assert.equal(e.s, 'old');
+});
+
 test('a job stopped on purpose ends without a notice, and a refused stop leaves it running', async t => {
   const { claude, start, connect } = await fixture(t);
   const answer = (id, content, is_error) => line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error }] } });

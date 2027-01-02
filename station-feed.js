@@ -27,6 +27,17 @@ function justCleared(file) {
     return text.includes('<command-name>/clear</command-name>') && !/"type":"assistant"|"kind":"human"/.test(text);
   } catch { return false; }
 }
+// The new file also names the chats that /clear ended. Returns their IDs and when.
+function endedBy(file) {
+  try {
+    const fd = fs.openSync(file, 'r'), head = Buffer.alloc(65536);
+    try { fs.readSync(fd, head, 0, head.length, 0); } finally { fs.closeSync(fd); }
+    const text = head.toString('utf8');
+    const row = JSON.parse(text.split('\n').find(l => l.startsWith('{"type":"derived-from"')));
+    const t = Date.parse(text.match(/"timestamp":"([^"]+)"/)[1]);
+    return { t, ids: array(row.sessions).filter(x => x?.via === 'clear').map(x => x.id) };
+  } catch {}
+}
 const within = (dir, file) => {
   const way = path.relative(dir, file);
   return !!way && way !== '..' && !way.startsWith('..' + path.sep) && !path.isAbsolute(way);
@@ -214,6 +225,7 @@ module.exports = function stationFeed({ describe, clip, jobsDone, jobStopped, us
   const files = new Map(); // opaque id -> followed editors and their paths. Stays in this process.
   const claudeRoot = path.join(os.homedir(), '.claude', 'projects');
   const codexRoot = path.join(os.homedir(), '.codex', 'sessions');
+  const clears = new Map(), ended = new Map();
   const short = (x, n = 120) => clip(safe(x), n);
   let history = [], timer, scans = Promise.resolve();
   // Index by observation time. Transcript timestamps can predate the first viewer.
@@ -716,6 +728,12 @@ module.exports = function stationFeed({ describe, clip, jobsDone, jobStopped, us
     const all = [];
     discover(claudeRoot, 1, 'claude', all);
     discover(codexRoot, 3, 'codex', all);
+    for (const f of all) {
+      if (f.tool !== 'claude' || f.mtime < cutoff) continue;
+      let c = clears.get(f.file);
+      if (!c?.ended && c?.size !== f.size && !(c?.size > 65536)) clears.set(f.file, c = { size: f.size, ended: endedBy(f.file) });
+      for (const id of c.ended?.ids || []) ended.set(id, Math.max(c.ended.t, ended.get(id) || 0));
+    }
     const active = new Set(), rows = [], prefixes = [];
     function collect(f, owner, agentId) {
       let cursor = cursors.get(f.file);
@@ -755,6 +773,8 @@ module.exports = function stationFeed({ describe, clip, jobsDone, jobStopped, us
       const prev = sessions.get(id);
       if (f.mtime < cutoff && !prev) continue;
       if (!prev && f.tool === 'claude' && justCleared(f.file)) continue;
+      // Closing notes land just after /clear. Anything later means the chat was reopened.
+      if (f.mtime <= ended.get(id) + 10_000) continue;
       if (active.size >= MAX && !active.has(id)) continue;
       collect(f, id, null);
       if (f.tool === 'claude') {
