@@ -142,6 +142,11 @@ async function interactions(page,compact) {
   await page.locator('#processesBody .row').first().focus()
   await page.keyboard.press('Enter')
   assert.match(await detail.textContent(),/Running/)
+  // The same row closes again, and reopens.
+  await page.keyboard.press('Enter')
+  assert.equal(await detail.count(),0)
+  await page.keyboard.press('Enter')
+  assert.match(await detail.textContent(),/Running/)
   await page.evaluate(()=>{
     const t=Date.now()-150000, cmd='node sync.js'
     for (let id=0;id<4;id++) {

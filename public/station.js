@@ -423,7 +423,13 @@ function processes(now) {
     time.textContent=elapsed((p.end??now)-p.t)
     row.title=p.cmd || p.label
     row.setAttribute('aria-pressed',show)
-    row.onclick=()=>selectProcess(p)
+    row.onclick=()=>{
+      if (selected?.id!==p.id) return selectProcess(p)
+      selected=null
+      clearProcess(p)
+      processes(nowAt())
+      dirty=true
+    }
     clear.hidden=!p.unseen
     clear.setAttribute('aria-label','Clear failure '+p.label)
     clear.onclick=()=>{clearProcess(p);row.focus()}
