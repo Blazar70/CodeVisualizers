@@ -1,5 +1,6 @@
 // Machines and furniture. The origin is the middle of a fixture's footprint, as in station-map.js.
-import { ramps as S, INK, begin, finish, form, inBox, box, oval, poly, limb, slab, fill, line, glow, key, wave, cached, steam } from './station-sprites.js'
+import { ramps as S, INK, begin, finish, form, inBox, box, oval, poly, limb, slab, fill, line, glow, key, wave, cached, steam, canvas, DPU, FPS } from './station-sprites.js'
+import { beamSeconds } from './station-state.js'
 const TAU=Math.PI*2, {sin,cos,abs,min,max,floor,hypot,atan2}=Math
 
 function hazard(x,y,w,h=3) {
@@ -345,5 +346,47 @@ export function padSprite(tone,lit,frame=0) {
       glow(0,-2,24,k[3],.5)
     }
     return finish()
+  })
+}
+
+export const beamFrames=Math.round(beamSeconds*FPS)
+export function beamSprite(tone,helper,frame) {
+  return cached(['beam',tone,helper,frame].join(),()=>{
+    const p=frame/beamFrames, k=S[tone], height=helper?70:90
+    const spread=min(1,p*4,(1-p)*4), ring=min(1,p*6,(1-p)*5)
+    const radius=Math.round((1+spread*(helper?8:11))*2)/2, x=21, y=height, w=x*2, h=y+10
+    function layer(front) {
+      const image=canvas(w*DPU,h*DPU), ctx=image.getContext('2d')
+      ctx.scale(DPU,DPU)
+      ctx.translate(x,y)
+      const rect=(x,y,w,h,color,alpha)=>{
+        ctx.globalAlpha=alpha
+        ctx.fillStyle=color
+        ctx.fillRect(x,y,w,h)
+      }
+      const edge=-height*max(0,1-p*4)
+      for (let dy=-height;dy<edge;dy+=2) {
+        const fade=((dy+height)/height)**.65
+        if (front) {
+          rect(-radius,dy,1,2,k[4],fade*spread*.42)
+          rect(radius-1,dy,1,2,k[4],fade*spread*.42)
+          rect(-radius+1,dy,max(1,radius*2-2),2,k[3],fade*spread*.09)
+        } else {
+          rect(-radius,dy,radius*2,2,k[3],fade*spread*.22)
+          rect(-radius*.55,dy,radius*1.1,2,k[4],fade*spread*.39)
+          rect(-.5,dy,1,2,k[5],fade*min(1,p*12,(1-p)*10)*.78)
+        }
+      }
+      if (!front && ring) {
+        const rx=(helper?10:13)+max(0,p-.75)*22, ry=rx*.29
+        for (let j=-8;j<=8;j+=.5) for (let i=-20;i<=20;i+=.5) {
+          const d=hypot(i/rx,j/ry)
+          if (abs(d-1)<.14) rect(i,j,.5,.5,d<1.04?k[5]:k[3],ring*.74)
+        }
+      }
+      return image
+    }
+    const glows=ring ? [[0,0,helper?19:25,k[3],ring*.8],[0,-height*.28,16,k[4],spread*.28]] : []
+    return {image:layer(false),front:layer(true),x,y,w,h,glows,formed:max(0,min(1,(p-.25)*2)),radius,spread}
   })
 }

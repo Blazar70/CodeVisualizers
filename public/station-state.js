@@ -1,6 +1,7 @@
 import { rooms, links, route, vacancy, machines } from './station-map.js'
 import { ChatActivity, chatAdvice } from './chat-size.js'
 export { chatAdvice }
+export const beamSeconds = .9
 
 // Keep state independent of the renderer. The sprite palette order is checked in test.mjs.
 const trims=['gold','violet','lime','white','pink','coal','green','red']
@@ -235,21 +236,26 @@ export class Replay {
   }
   advance(ms,wallTime) {
     const before=this.time
+    let simulated=before
     this.time=Math.min(this.end,before+ms*this.speed)
     while (this.events[this.index]?.at<=this.time) {
       const e=this.events[this.index++], {launch,launchTone}=this.station
+      this.station.tick((e.at-simulated)/1000,e.at)
+      simulated=e.at
       this.station.ingest(e,e.at)
       if (launch!==this.station.launch) {
         if (wallTime-this.lastLaunch<5000) Object.assign(this.station,{launch,launchTone})
         else this.lastLaunch=wallTime
       }
     }
+    this.station.tick((this.time-simulated)/1000,this.time)
     if (this.time===this.end) this.speed=0
     return (this.time-before)/1000
   }
 }
 
 export class Station {
+  departures=[]
   constructor(replay=false,preferred=new Map()) {
     this.replay=replay
     this.preferred=preferred
@@ -411,7 +417,7 @@ export class Station {
       sessions:subset(this.sessions,s=>projectKey(s)===project),crew:subset(this.crew,matches),
       git:this.git.has(project) ? new Map([[project,this.git.get(project)]]) : new Map(),
       processes:subset(this.processes,job),finished:this.finished.filter(job),
-      pulses:this.pulses.filter(p=>matches(p.agent)),project
+      pulses:this.pulses.filter(p=>matches(p.agent)),departures:this.departures.filter(matches),project
     })
   }
   activity(exclude) {
@@ -461,7 +467,7 @@ export class Station {
   }
   destination(a, id, task, e, preferred) {
     const room = rooms[id]
-    const taken = [...this.crew.values()].filter(b => b !== a).map(b => b.target)
+    const taken = this.occupied(a)
     if (id === 'core') for (const session of this.sessions.values()) {
       if (a.ag != null || a.session !== session) taken.push(session.pad)
     }
@@ -473,10 +479,18 @@ export class Station {
       Object.assign(a, target, { path: [] })
     } else {
       a.path = route(a, target)
-      // Include the shuttle animation in the travel budget.
-      const transfer = e.k === 'agentdone' ? .55 : (a.flight || 0)
+      // Include both beams if a helper finishes before it has arrived.
+      const transfer = (a.flight || 0) + (e.k === 'agentdone' ? beamSeconds : 0)
       a.speed = Math.max(102, a.path.length * 4 / (2.8-transfer))
     }
+  }
+  occupied(except) {
+    const taken=[...this.departures]
+    for (const a of this.crew.values()) if (a!==except) {
+      taken.push(a.target)
+      if (a.flight) taken.push(a)
+    }
+    return taken
   }
   member(s, ag, e) {
     const id = key(s,ag ?? null)
@@ -487,8 +501,8 @@ export class Station {
       this.destination(a,'core','Thinking',e,[session.pad])
     } else {
       this.destination(a,'hangar','Arriving',e)
-      if (!e.r) a.flight = .55
     }
+    if (!e.r) a.flight = beamSeconds
     this.crew.set(id,a)
     return a
   }
@@ -533,14 +547,19 @@ export class Station {
       this.sessions.delete(s)
       this.numbers.delete(s)
       if (session) this.pruneGit(projectKey(session))
-      for (const [id,a] of this.crew) if (a.session.s === s) this.crew.delete(id)
+      for (const [id,a] of this.crew) if (a.session.s === s) {
+        this.crew.delete(id)
+        if (e.r) continue
+        const flight=a.beamOut ? a.flight : beamSeconds-(a.flight || 0)
+        if (a.beamOut || flight>beamSeconds*.25) this.departures.push({...a,flight,beamOut:true,departedAt:now})
+      }
       for (const [id,p] of this.processes) if (p.s === s) this.processes.delete(id)
       this.assignMachines()
       return
     }
     if (!this.sessions.has(s)) {
       const taken = [...this.sessions.values()].map(v => v.pad)
-      const pad = vacancy(rooms.core, taken.concat([...this.crew.values()].map(a=>a.target)))
+      const pad = vacancy(rooms.core, taken.concat(this.occupied()))
       const number=this.numberFor(s), trim=trims[(number-1)%trims.length]
       this.sessions.set(s,{ s, pad, number, trim, project: s, tool: 'claude', edits:new Map(), unsettled:new Map(), settled:new Map(), successes: new Map(), activity:new ChatActivity() })
       this.member(s,null,e)
@@ -613,10 +632,9 @@ export class Station {
       const a = this.crew.get(key(s,ag))
       if (!a) return
       if (e.r) this.crew.delete(a.id)
-      else {
+      else if (!a.leaving) {
         this.destination(a,'hangar','Departing',e)
         a.leaving = true
-        a.flight = 0
       }
       return
     }
@@ -689,21 +707,31 @@ export class Station {
       }
     }
     this.pulses = this.pulses.filter(p => now-p.start < 880)
+    if (this.departures.length) {
+      const count=this.departures.length
+      this.departures=this.departures.filter(a=>(a.flight=Math.max(0,a.flight-dt))>0)
+      if (this.departures.length!==count) this.revision++
+    }
     for (const p of this.finished) if (!p.unseen && p.motor && now>=p.smoke) {
       p.motor = null
       this.revision++
     }
     for (const a of this.crew.values()) {
+      let time=dt
       if (a.flight > 0) {
+        time=Math.max(0,dt-a.flight)
         a.flight = Math.max(0,a.flight-dt)
-        if (a.leaving && !a.flight) { this.crew.delete(a.id); this.revision++ }
-        continue
+        if (a.beamOut) {
+          if (!a.flight) { this.crew.delete(a.id); this.revision++ }
+          continue
+        }
+        if (a.flight) continue
       }
       if (a.cheer!=null && !a.path.length) {
-        a.cheer+=dt
+        a.cheer+=time
         if (a.cheer>=cheerSeconds) a.cheer=null
       }
-      let budget = a.speed * dt
+      let budget = a.speed * time
       while (budget > 0 && a.path.length) {
         const p = a.path[0], dx = p.x-a.x, dy = p.y-a.y
         const distance = Math.abs(dx)+Math.abs(dy)
@@ -716,7 +744,12 @@ export class Station {
       }
       if (!a.path.length) {
         a.dir = a.target.dir
-        if (a.leaving) a.flight = .55
+        if (a.leaving) {
+          const remaining=a.speed ? budget/a.speed : time
+          a.beamOut=true
+          a.flight=Math.max(0,beamSeconds-remaining)
+          if (!a.flight) { this.crew.delete(a.id); this.revision++ }
+        }
       }
     }
   }

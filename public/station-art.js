@@ -1,8 +1,8 @@
 import { W, H, rooms, fixtures } from './station-map.js'
-import { elapsed, name, actionFor, agentRank } from './station-state.js'
+import { elapsed, name, actionFor, agentRank, beamSeconds } from './station-state.js'
 import { canvas, lighting, paint, space, fuel, shadow } from './station-light.js'
 import { crewSprite, FPS, still, ramps, INK } from './station-sprites.js'
-import { propSprite, loop, reactorSprite, gaugeSprite, gaugePoint, gaugeCount, sweepSprite, gaugeRamp, padSprite } from './station-props.js'
+import { propSprite, loop, reactorSprite, gaugeSprite, gaugePoint, gaugeCount, sweepSprite, gaugeRamp, padSprite, beamSprite, beamFrames } from './station-props.js'
 import { paintDeck } from './station-deck.js'
 export { paint }
 
@@ -37,6 +37,8 @@ function idleWarmer() {
   for (const type of new Set(fixtures.map(f=>f.type)))
     if (!['motor','berth','crate','reactor'].includes(type)) add(type)
   for (const tone of ['claude','codex']) add('ship',{fly:true,tone})
+  for (const tone of ['claude','codex']) for (const helper of [false,true])
+    for (let i=0;i<=beamFrames;i++) queue.push(()=>beamSprite(tone,helper,i))
   let i=0, upcoming=[], scheduled=false
   function warm(deadline) {
     const start=performance.now()
@@ -55,6 +57,39 @@ function idleWarmer() {
     }
   }
   return schedule
+}
+
+function drawBeam(ctx,m,x,y,tick) {
+  const {beam,tone}=m, {formed,radius,spread}=beam, k=ramps[tone]
+  const X=x+m.x, Y=y+m.y, bx=X-beam.x, by=Y-beam.y
+  ctx.drawImage(beam.image,bx,by,beam.w,beam.h)
+  if (formed===1) ctx.drawImage(m.image,x,y,m.w,m.h)
+  else if (formed>0) {
+    const cut=snap((m.y+2)*(1-formed))
+    const row=round((cut+1)*2)
+    function strip(i,j,w,h) {
+      ctx.drawImage(m.image,i,j,w,h,x+i/2,y+j/2,w/2,h/2)
+    }
+    if (row<m.image.height) strip(0,row,m.image.width,m.image.height-row)
+    for (let j=Math.max(0,row-6);j<row;j++) {
+      for (let i=0;i<m.image.width;i+=2) {
+        if ((i/2*5+j*3)%7<j-row+7) strip(i,j,Math.min(2,m.image.width-i),1)
+      }
+    }
+    ctx.globalAlpha=.85
+    ctx.fillStyle=k[5]
+    ctx.fillRect(X-radius,Y+(cut-m.y),radius*2,.5)
+    ctx.globalAlpha=1
+  }
+  ctx.drawImage(beam.front,bx,by,beam.w,beam.h)
+  for (let i=0;i<6;i++) {
+    const u=((tick+i*7)%24+24)%24/24
+    ctx.globalAlpha=spread*Math.min(1,u*6,(1-u)*5)
+    ctx.fillStyle=k[i%3+3]
+    const size=i%2?.5:1
+    ctx.fillRect(X+snap(((i*13%17)/8-1)*radius),Y-snap(u*beam.y*.8),size,size)
+  }
+  ctx.globalAlpha=1
 }
 
 const shorten = (text,n) => text.length>n ? text.slice(0,n-1)+'…' : text
@@ -157,10 +192,11 @@ export function renderer(screen) {
     const crew=[...world.crew.values()].sort((a,b)=>a.y-b.y)
     const jobs=world.machines, motors=new Map(jobs.map(p=>[p.motor,p]))
     const gauge=fuel(world.limits), tick=Math.floor(t*FPS/1000)
-    const sprites=[], robots=[], upcoming=[], flights=crew.filter(a=>a.flight)
+    const sprites=[], robots=[], upcoming=[]
+    const visibleRobot=(x,y,beam)=>visible(x,y,55) || beam && visible(x,y-45,45)
     let spent=0, pending=false
-    function place(owner,x,y,make,agent) {
-      if (!visible(x,y,55)) return
+    function place(owner,x,y,make,agent,beam=false) {
+      if (!visibleRobot(x,y,beam)) return
       let m=last.get(owner)
       // A single rasterization cannot be split. Leave 1.5 ms for the last one.
       if (first || spent<2.5) {
@@ -168,14 +204,17 @@ export function renderer(screen) {
         m=make()
         spent+=performance.now()-start
         last.set(owner,m)
-      } else pending=true
+      } else {
+        pending=true
+        if (!beam && m?.beam) m=m.body
+        else if (beam && !m?.beam) m=undefined
+      }
       if (m) sprites.push({m,x:snap(x-m.x),y:snap(y-m.y),agent})
     }
     for (const [i,f] of fixtures.entries()) {
       const {type,x,y}=f, n=reduce?0:tick+i*7
       if (type==='reactor') continue // drawn among the robots
       if (type==='berth') {
-        if (flights.length) continue
         const u=reduce?1:(now-world.launch)/1800
         if (u>=1) place(f,x,y,()=>propSprite('ship'))
         else if (u<.7) place(f,x,y-220*u*u,()=>propSprite('ship',n,{fly:true,tone:world.launchTone}))
@@ -191,10 +230,6 @@ export function renderer(screen) {
         place(f,x,y,()=>propSprite(type,n))
       }
     }
-    for (const a of flights) {
-      const progress=a.leaving ? 1-a.flight/.55 : a.flight/.55
-      place('ship:'+a.id,a.x,a.y-23-progress*118,()=>propSprite('ship',tick,{fly:true,tone:a.session.tool}))
-    }
     const {x:cx,y:cy}=rooms.core.reactor, tone=gaugeRamp[gauge.color] || 'steel'
     place('gauge',cx,cy,()=>gaugeSprite(gauge.used,tone))
     if (!reduce && gaugeCount(gauge.used)>1) {
@@ -202,7 +237,7 @@ export function renderer(screen) {
       place('sweep',cx+x,cy+y,()=>sweepSprite(tone))
     }
     for (const s of world.sessions.values()) {
-      const {x,y}=s.pad, lit=crew.some(a=>a.x===x && a.y===y && !a.flight)
+      const {x,y}=s.pad, lit=crew.some(a=>a.x===x && a.y===y && (reduce || !a.flight))
       place('pad:'+s.s,x,y,()=>padSprite(s.trim,lit,lit?tick:0))
     }
     // The reactor is tall: robots behind it come first, robots in front after.
@@ -212,33 +247,51 @@ export function renderer(screen) {
       place(rooms.core,cx,cy,()=>reactorSprite(tone,tick))
       if (!reduce && visible(cx,cy)) upcoming.push(()=>reactorSprite(tone,tick+1))
     }
-    for (const a of crew) {
-      if (a.flight) continue
+    const actors=reduce || !world.departures.length ? crew : crew.concat(world.departures).sort((a,b)=>a.y-b.y)
+    const drawn=new Set()
+    for (const a of actors) {
       if (!standing && a.y>cy) reactor()
-      let pose=poses.get(a.id)
+      const departed=a.departedAt!=null, beam=!reduce && a.flight>0
+      if (!visibleRobot(a.x,a.y,beam) || reduce && a.beamOut) continue
+      const owner=departed?'departure:'+a.departedAt+':'+a.id:a.id
+      drawn.add(owner)
+      let pose=poses.get(owner)
       if (!pose) {
         let hash=0
         for (const ch of a.id) hash=(31*hash+ch.charCodeAt(0))>>>0
-        pose={offset:(hash%37)/10}
-        poses.set(a.id,pose)
+        const prior=departed ? poses.get(a.id) : undefined
+        pose={offset:(hash%37)/10,priorAction:prior?.action,priorFrame:prior?.frame}
+        poses.set(owner,pose)
       }
-      const action=actionFor(a)
-      if (action!==pose.action || now<pose.start) {
+      const action=reduce && a.flight && a.path.length ? 'think' : actionFor(a)
+      if (action!==pose.action || now<pose.start || beam && !a.beamOut) {
         pose.start=now
         pose.action=action
       }
-      if (!visible(a.x,a.y,55)) continue
-      robots.push(a)
+      if (!beam) robots.push(a)
       const {tool,trim,number}=a.session
-      const frame=reduce?still[action]:action==='run'?a.step/4.5:action==='cheer'?a.cheer*FPS:
+      const frame=departed && pose.priorAction===action ? pose.priorFrame :
+        reduce?still[action]:action==='run'?a.step/4.5:action==='cheer'?a.cheer*FPS:
+        a.beamOut ? pose.offset :
         (now-pose.start)*FPS/1000+pose.offset
-      const look={kind:a.ag==null?tool:'helper',tone:tool,trim,num:number,rank:agentRank(a)}
-      place(a.id,a.x,a.y,()=>crewSprite(look,action,frame,a.dir),a)
-      if (!reduce) upcoming.push(()=>crewSprite(look,action,frame+1,a.dir))
+      pose.frame=frame
+      const helper=a.ag!=null, tone=tool==='codex'?'codex':'claude'
+      const look={kind:helper?'helper':tone,tone,trim,num:number,rank:agentRank(a)}
+      const robot=()=>crewSprite(look,action,frame,a.dir)
+      if (beam) {
+        const p=a.flight/beamSeconds, f=round((a.beamOut?p:1-p)*beamFrames)
+        place(owner,a.x,a.y,()=>{
+          const body=robot(), effect=beamSprite(tone,helper,f)
+          return {...body,body,beam:effect,tone,glows:effect.formed===1?effect.glows.concat(body.glows):effect.glows}
+        },a,true)
+      } else {
+        place(owner,a.x,a.y,robot,a)
+        if (!reduce) upcoming.push(()=>crewSprite(look,action,frame+1,a.dir))
+      }
     }
     if (!standing) reactor()
     if (poses.size>2*crew.length+20) {
-      for (const id of poses.keys()) if (!world.crew.has(id)) { poses.delete(id); last.delete(id) }
+      for (const id of poses.keys()) if (!world.crew.has(id) && !drawn.has(id)) { poses.delete(id); last.delete(id) }
       for (const key of last.keys()) if (typeof key==='string' && !['gauge','sweep'].includes(key) && !poses.has(key)) last.delete(key)
     }
     warm(upcoming)
@@ -264,7 +317,8 @@ export function renderer(screen) {
       box(x-1,y-1,3,3,'#fffddf')
     }
     for (const {m,x,y,agent} of sprites) {
-      if (agent) shadow(ctx,agent,agent.id===follow)
+      if (agent) shadow(ctx,agent,!m.beam && agent.id===follow,m.beam?.formed)
+      if (m.beam) { drawBeam(ctx,m,x,y,tick); continue }
       ctx.drawImage(m.image,x,y,m.w,m.h)
       if (agent && agent.ag==null && agent.session.advice?.level===2) broom(ctx,agent,m,x+m.x,y+m.y)
     }
@@ -306,7 +360,7 @@ export function renderer(screen) {
     // Someone repairing a motor stands in front of its readout, and someone who
     // needs the user in front of the Lounge sign.
     ctx.imageSmoothingEnabled=z<2
-    for (const {m,x,y,agent} of sprites) if (agent?.room===rooms.engine || agent?.ask)
+    for (const {m,x,y,agent} of sprites) if (!m.beam && (agent?.room===rooms.engine || agent?.ask))
       ctx.drawImage(m.image,ox+x*z,oy+y*z,m.w*z,m.h*z)
     const priority=a=>a===hover || a.id===follow
     for (const a of robots.sort((a,b)=>priority(b)-priority(a))) {

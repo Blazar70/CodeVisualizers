@@ -72,9 +72,11 @@ export function privateNames() {
         steps:a.steps.map(step=>({text:task(step.text,'Job '),result:step.result,t:number(step.t)})),
         room:a.room,calls:a.calls.filter(Number.isFinite),since:number(a.since),waiting:a.waiting,finished:a.finished,ask:a.ask,
         cat:['search','agent'].includes(a.cat)?a.cat:null,leaving:a.leaving,speechUntil:a.speechUntil,
+        departedAt:number(a.departedAt),
         // Animation continues between revisions, including during paused replay.
         get x(){return a.x},get y(){return a.y},get dir(){return a.dir},
-        get path(){return a.path},get step(){return a.step},get flight(){return a.flight},get cheer(){return a.cheer}
+        get path(){return a.path},get step(){return a.step},get flight(){return a.flight},
+        get beamOut(){return a.beamOut},get cheer(){return a.cheer}
       })
       return agents.get(a)
     }
@@ -93,6 +95,7 @@ export function privateNames() {
       for (const [owner,rows] of s.edits) safe.edits.set(agentId(owner),rows.map(entry))
     }
     for (const a of source.crew.values()) copy.crew.set(agentId(a.id),agent(a))
+    copy.departures=source.departures.map(agent)
     for (const [id,p] of source.processes) copy.processes.set(alias(id),process(p))
     copy.finished=source.finished.map(process)
     copy.slow=(p,now)=>source.slow(jobs.get(p),now)

@@ -1143,14 +1143,13 @@ function frame(stamp) {
   if (replay) {
     live.tick(dt,now)
     const playing=replay.speed
-    dt=replay.advance(dt*1000,now)
+    replay.advance(dt*1000,now)
     if (playing && !replay.speed) speed(0)
     if (Math.floor(nowAt()/1000)!==lastSecond || !replay.speed && playing) clock()
     else if (playing) $('scrub').value=replay.time
     now=replay.time
-  }
+  } else live.tick(dt,now)
   const source=replay?.station || live
-  source.tick(dt,now)
   if (hidden && (source.revision!==station.revision || source.pulses.length!==station.pulses.length)) refreshView()
   if (project!=null && (lastRevision!==station.revision || world.pulses.length)) world=station.view(project)
   const change=lastRevision!==world.revision || lastSecond!==Math.floor(now/1000)
@@ -1159,7 +1158,7 @@ function frame(stamp) {
   if (tour) visit(stamp,now,change)
   else if (a) { cam.x=a.x; cam.y=a.y-8 }
   if (pointer) updateHover(change)
-  active=[...world.crew.values()].some(a=>a.path.length || a.flight) ||
+  active=world.departures.length>0 || [...world.crew.values()].some(a=>a.path.length || a.flight) ||
     !reduced.matches && (world.pulses.length>0 || now-world.launch<1800)
   if (dirty || change || active || !reduced.matches) {
     const pending=tour ? draw(world,tour.cam,now,reduced.matches,null,null,null,fitScale,low) :

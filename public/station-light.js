@@ -96,9 +96,10 @@ export function space(rand) {
   }
 }
 const inside=(r,x,y)=>x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h
-export function shadow(ctx,a,selected) {
+export function shadow(ctx,a,selected,formed=1) {
+  if (!formed) return
   const width=a.ag==null?14:11
-  pool(ctx,a.x,a.y+1,width,'#090626',.9,5)
+  pool(ctx,a.x,a.y+1,width*(.5+.5*formed),'#090626',.9*formed,5)
   if (selected) {
     ctx.beginPath()
     ctx.ellipse(a.x,a.y,width,5,0,0,Math.PI*2)
@@ -155,7 +156,7 @@ export function lighting(deck) {
     const initial=previous==null
     previous=now
     const present=new Set(), location=new Map()
-    for (const a of crew) if (!a.flight) {
+    for (const a of crew) if (!a.flight || reduce && !a.beamOut) {
       const r=all.find(r=>inside(r,a.x,a.y))
       location.set(a,r)
       if (r) present.add(r)

@@ -1,9 +1,10 @@
 // Offline contract and movement checks. Run with node tools/station/test.mjs.
 import assert from 'node:assert/strict'
+import { inspect } from 'node:util'
 import {rooms,fixtures,route,walkable,vacancy,machines} from '../../public/station-map.js'
 import {Station,Replay,needsUser,shouldAlert,chatAdvice,forecast,resetTime,iconState,
   quietAt,alertsFor,awaySummary,walkCrew,modelRank,agentRank,actionFor,
-  chatLabel,gitLine,nextStop} from '../../public/station-state.js'
+  chatLabel,gitLine,nextStop,beamSeconds,projectKey} from '../../public/station-state.js'
 import {trims,actions,FPS} from '../../public/station-sprites.js'
 import {privateNames} from '../../public/station-private.js'
 import {ChatActivity} from '../../public/chat-size.js'
@@ -11,6 +12,89 @@ import {demo} from '../../public/station-demo.js'
 import {fuel,frameMeter} from '../../public/station-light.js'
 
 let samples=0
+{
+  const s='secret-session', ag='secret-helper', project='secret-project', projectId='secret-project-id'
+  const session={k:'session',s,project,projectId,title:'secret-title',t:0,tool:'codex'}
+  const helper={k:'agent',s,ag,label:'secret-label',t:1}
+  const tool=(owner,cat)=>({k:'tool',s,ag:owner,cat,id:cat,t:2})
+  const w=new Station()
+  w.ingest(session,0)
+  w.ingest(helper,1)
+  const [main,peer]=w.crew.values()
+  assert.equal(main.flight,beamSeconds)
+  assert.equal(peer.flight,beamSeconds)
+  assert.deepEqual([main.x,main.y],[main.session.pad.x,main.session.pad.y])
+  assert.ok(rooms.hangar.spots.some(p=>p.x===peer.x && p.y===peer.y))
+  const positions=[main.x,main.y,peer.x,peer.y]
+  w.ingest(tool(null,'read'),2)
+  w.ingest(tool(ag,'web'),2)
+  w.tick(beamSeconds-1/60,880)
+  assert.deepEqual([main.x,main.y,peer.x,peer.y],positions)
+  for (let i=Math.round(beamSeconds*60)-1;i<168;i++) w.tick(1/60,i*1000/60)
+  assert.ok([main,peer].every(a=>!a.flight && !a.path.length))
+
+  const back=new Station()
+  back.ingest({k:'batch',events:[session,helper]},1)
+  assert.ok([...back.crew.values()].every(a=>!a.flight))
+  back.ingest({...helper,ag:'replayed',r:1},2)
+  assert.ok([...back.crew.values()].every(a=>!a.flight))
+  const pad=back.sessions.get(s).pad
+  back.ingest({k:'bg',s,id:'running',t:3},3)
+  back.ingest({k:'gone',s,t:4},4)
+  assert.deepEqual([back.sessions.size,back.crew.size,back.processes.size,back.numbers.size],[0,0,0,0])
+  assert.equal(back.hit(pad.x,pad.y),undefined)
+  assert.equal(back.view(projectId).departures.length,3)
+  assert.equal(back.view('other').departures.length,0)
+  assert.ok(back.departures.every(a=>a.flight===beamSeconds && a.beamOut))
+  const names=privateNames(), safe=names.view(back)
+  assert.equal(safe.view(projectKey(safe.departures[0].session)).departures.length,3)
+  assert.doesNotMatch(inspect(safe.departures,{depth:null,getters:true}),/secret-/)
+  back.ingest({...session,s:'next',projectId:'other'},5)
+  const next=back.sessions.get('next')
+  assert.equal(next.number,1)
+  assert.ok(Math.hypot(next.pad.x-pad.x,next.pad.y-pad.y)>=16)
+  back.ingest({...helper,s:'next'},5)
+  const nextPeer=[...back.crew.values()].at(-1)
+  assert.ok(back.departures.every(a=>Math.hypot(a.x-nextPeer.x,a.y-nextPeer.y)>=16))
+  back.tick(beamSeconds/2,454)
+  assert.equal(safe.departures[0].flight,beamSeconds/2)
+  const revision=back.revision
+  back.tick(beamSeconds/2,904)
+  assert.equal(back.departures.length,0)
+  assert.ok(back.revision>revision)
+
+  for (const fraction of [0,.1,.5,.85,1]) {
+    const partial=new Station()
+    partial.ingest(session,0)
+    partial.tick(beamSeconds*fraction,beamSeconds*fraction*1000)
+    partial.ingest({k:'gone',s},beamSeconds*fraction*1000)
+    if (fraction<=.25) assert.equal(partial.departures.length,0)
+    else {
+      assert.ok(Math.abs(partial.departures[0].flight/beamSeconds-fraction)<1e-12)
+      partial.ingest({k:'batch',events:[]})
+      assert.equal(partial.departures.length,0)
+    }
+  }
+
+  w.ingest({k:'agentdone',s,ag,t:2800},2800)
+  for (let i=1;!peer.beamOut && i<=168;i++) w.tick(1/60,2800+i*1000/60)
+  assert.ok(peer.beamOut && peer.flight>0 && !peer.path.length)
+  assert.ok(rooms.hangar.spots.some(p=>p.x===peer.x && p.y===peer.y))
+  const remaining=peer.flight
+  w.ingest({k:'gone',s},4600)
+  assert.equal(w.departures.find(a=>a.ag===ag).flight,remaining)
+
+  const events=[{...session,at:0},{...helper,at:100},{k:'gone',s,at:800}]
+  const replay=new Replay({start:0,end:2000,events})
+  assert.ok([...replay.station.crew.values()].every(a=>!a.flight))
+  replay.speed=1
+  replay.advance(900,900)
+  assert.deepEqual(replay.station.departures.map(a=>Math.round(a.flight*1000)),[800,600])
+  replay.advance(900,1800)
+  assert.equal(replay.station.departures.length,0)
+  replay.seek(800)
+  assert.equal(replay.station.departures.length,0)
+}
 {
   const w=new Station(), session=s=>({k:'session',s,t:1,model:'Sonnet'})
   for (let s=1;s<=9;s++) w.ingest(session(s))
